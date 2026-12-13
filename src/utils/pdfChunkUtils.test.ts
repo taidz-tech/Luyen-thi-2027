@@ -8,6 +8,8 @@ import {
   isPixelDataVirtuallyBlank,
   trimExamQuestionsToFirestoreBudget,
   classifyFirebaseAuthError,
+  encodeUserProfileDisplay,
+  decodeUserProfileDisplay,
 } from './pdfChunkUtils.ts';
 
 test('sanitizeFirestoreId guarantees valid Firestore ID pattern and length', () => {
@@ -76,17 +78,29 @@ test('trimExamQuestionsToFirestoreBudget preserves all questions while stripping
   assert.equal(result.questions[2].prompt, 'Câu 3: Không có ảnh');
 });
 
-test('classifyFirebaseAuthError detects Render auth/unauthorized-domain with exact console URL', () => {
+test('classifyFirebaseAuthError detects Render auth/unauthorized-domain and disabled Email/Password provider', () => {
   const classified = classifyFirebaseAuthError(
     { code: 'auth/unauthorized-domain', message: 'Firebase: Error (auth/unauthorized-domain).' },
     'luyenthi-2027.onrender.com',
     'gen-lang-client-0244611000'
   );
   assert.equal(classified.needsAuthorizedDomain, true);
+  assert.equal(classified.needsEmailPasswordProvider, false);
   assert.equal(classified.hostname, 'luyenthi-2027.onrender.com');
   assert.equal(
     classified.consoleUrl,
     'https://console.firebase.google.com/project/gen-lang-client-0244611000/authentication/settings'
+  );
+
+  const disabledEmail = classifyFirebaseAuthError(
+    { code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' },
+    'luyenthi-2027.onrender.com',
+    'gen-lang-client-0244611000'
+  );
+  assert.equal(disabledEmail.needsEmailPasswordProvider, true);
+  assert.equal(
+    disabledEmail.providersConsoleUrl,
+    'https://console.firebase.google.com/project/gen-lang-client-0244611000/authentication/providers'
   );
 
   const popupClosed = classifyFirebaseAuthError(
@@ -96,4 +110,16 @@ test('classifyFirebaseAuthError detects Render auth/unauthorized-domain with exa
   assert.equal(popupClosed.needsAuthorizedDomain, false);
   assert.equal(popupClosed.code, 'auth/popup-closed-by-user');
 });
+
+test('encodeUserProfileDisplay and decodeUserProfileDisplay round-trip Vietnamese names and schools cleanly', () => {
+  const encoded = encodeUserProfileDisplay('Nguyễn Văn An', 'THPT Chuyên Lê Hồng Phong');
+  const decoded = decodeUserProfileDisplay(encoded, 'an@gmail.com');
+  assert.equal(decoded.name, 'Nguyễn Văn An');
+  assert.equal(decoded.school, 'THPT Chuyên Lê Hồng Phong');
+
+  const plainDecoded = decodeUserProfileDisplay('Trần Minh Khôi', 'khoi@gmail.com', 'THPT Quốc Gia');
+  assert.equal(plainDecoded.name, 'Trần Minh Khôi');
+  assert.equal(plainDecoded.school, 'THPT Quốc Gia');
+});
+
 

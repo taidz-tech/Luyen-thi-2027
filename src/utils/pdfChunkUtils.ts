@@ -178,13 +178,52 @@ export interface ClassifiedAuthError {
   code: string;
   message: string;
   needsAuthorizedDomain: boolean;
+  needsEmailPasswordProvider: boolean;
   hostname: string;
   consoleUrl: string;
+  providersConsoleUrl: string;
+}
+
+const PROFILE_SCHOOL_DELIMITER = ' ||| ';
+
+/**
+ * Encodes a user's display name and school into Firebase Auth `displayName`
+ * so both fields follow the student/admin across every device and browser profile immediately.
+ */
+export function encodeUserProfileDisplay(name: string, school: string): string {
+  const cleanName = String(name || '').replace(/\|\|\|/g, '').trim().slice(0, 80);
+  const cleanSchool = String(school || '').replace(/\|\|\|/g, '').trim().slice(0, 100);
+  if (!cleanSchool) return cleanName || 'Thí Sinh 2027';
+  return `${cleanName || 'Thí Sinh 2027'}${PROFILE_SCHOOL_DELIMITER}${cleanSchool}`;
 }
 
 /**
- * Classifies Firebase Auth errors into clear Vietnamese messages and detects Render/custom domain
- * `auth/unauthorized-domain` so the UI can show a 1-click Copy Hostname + Firebase Console fix card.
+ * Decodes Firebase Auth `displayName` back into `{ name, school }`.
+ */
+export function decodeUserProfileDisplay(
+  displayName?: string | null,
+  fallbackEmail?: string | null,
+  defaultSchool = 'Thí Sinh Ôn Thi 2027'
+): { name: string; school: string } {
+  const raw = String(displayName || '').trim();
+  const fallbackName = String(fallbackEmail || '').split('@')[0] || 'Thí Sinh 2027';
+  if (!raw) {
+    return { name: fallbackName, school: defaultSchool };
+  }
+  const sepIdx = raw.indexOf(PROFILE_SCHOOL_DELIMITER);
+  if (sepIdx >= 0) {
+    const parsedName = raw.slice(0, sepIdx).trim() || fallbackName;
+    const parsedSchool = raw.slice(sepIdx + PROFILE_SCHOOL_DELIMITER.length).trim() || defaultSchool;
+    return { name: parsedName, school: parsedSchool };
+  }
+  return { name: raw, school: defaultSchool };
+}
+
+/**
+ * Classifies Firebase Auth errors into clear Vietnamese messages and detects:
+ * - Render/custom domain `auth/unauthorized-domain` (Google Sign-In)
+ * - Disabled Email/Password provider `auth/operation-not-allowed`
+ * - Common Email/Password credential & registration errors
  */
 export function classifyFirebaseAuthError(
   error: unknown,
@@ -195,7 +234,9 @@ export function classifyFirebaseAuthError(
   const rawMessage = String((error as any)?.message || error || '');
   const combined = `${rawCode} ${rawMessage}`.toLowerCase();
   const safeHost = String(currentHostname || '').trim();
-  const consoleUrl = `https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/authentication/settings`;
+  const encodedProject = encodeURIComponent(projectId);
+  const consoleUrl = `https://console.firebase.google.com/project/${encodedProject}/authentication/settings`;
+  const providersConsoleUrl = `https://console.firebase.google.com/project/${encodedProject}/authentication/providers`;
 
   if (combined.includes('auth/unauthorized-domain') || combined.includes('unauthorized-domain')) {
     return {
@@ -204,8 +245,94 @@ export function classifyFirebaseAuthError(
         ? `Tên miền "${safeHost}" chưa được thêm vào danh sách Miền được ủy quyền (Authorized domains) của Firebase.`
         : 'Tên miền web hiện tại (Render) chưa được cấp phép đăng nhập Google trong Firebase Console.',
       needsAuthorizedDomain: true,
+      needsEmailPasswordProvider: false,
       hostname: safeHost,
       consoleUrl,
+      providersConsoleUrl,
+    };
+  }
+
+  if (
+    combined.includes('auth/operation-not-allowed') ||
+    combined.includes('auth/admin-restricted-operation') ||
+    combined.includes('auth/configuration-not-found') ||
+    combined.includes('operation-not-allowed')
+  ) {
+    return {
+      code: 'auth/operation-not-allowed',
+      message:
+        'Chức năng tài khoản Đám Mây bằng Email & Mật khẩu chưa được bật trong Firebase Console. Bật 1 lần duy nhất (10 giây) để mọi tài khoản đồng bộ trên mọi thiết bị & Render!',
+      needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: true,
+      hostname: safeHost,
+      consoleUrl,
+      providersConsoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/email-already-in-use')) {
+    return {
+      code: 'auth/email-already-in-use',
+      message: 'Email này đã được đăng ký tài khoản đám mây trước đó. Vui lòng chuyển sang tab Đăng Nhập.',
+      needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
+      hostname: safeHost,
+      consoleUrl,
+      providersConsoleUrl,
+    };
+  }
+
+  if (
+    combined.includes('auth/invalid-credential') ||
+    combined.includes('auth/wrong-password') ||
+    combined.includes('auth/user-not-found') ||
+    combined.includes('auth/invalid-login-credentials')
+  ) {
+    return {
+      code: 'auth/invalid-credential',
+      message:
+        'Email hoặc mật khẩu không đúng (hoặc tài khoản này trước đây đăng nhập bằng nút Google — hãy thử bấm "Đăng Nhập Nhanh Bằng Google").',
+      needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
+      hostname: safeHost,
+      consoleUrl,
+      providersConsoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/weak-password')) {
+    return {
+      code: 'auth/weak-password',
+      message: 'Mật khẩu quá yếu. Vui lòng đặt mật khẩu tối thiểu 6 ký tự.',
+      needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
+      hostname: safeHost,
+      consoleUrl,
+      providersConsoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/invalid-email')) {
+    return {
+      code: 'auth/invalid-email',
+      message: 'Định dạng Email không hợp lệ. Vui lòng kiểm tra lại.',
+      needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
+      hostname: safeHost,
+      consoleUrl,
+      providersConsoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/too-many-requests')) {
+    return {
+      code: 'auth/too-many-requests',
+      message: 'Bạn thao tác quá nhiều lần liên tiếp. Vui lòng đợi 1 phút rồi thử lại.',
+      needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
+      hostname: safeHost,
+      consoleUrl,
+      providersConsoleUrl,
     };
   }
 
@@ -214,8 +341,10 @@ export function classifyFirebaseAuthError(
       code: 'auth/popup-closed-by-user',
       message: 'Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất. Vui lòng bấm thử lại.',
       needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
       hostname: safeHost,
       consoleUrl,
+      providersConsoleUrl,
     };
   }
 
@@ -224,8 +353,10 @@ export function classifyFirebaseAuthError(
       code: 'auth/popup-blocked',
       message: 'Trình duyệt đang chặn cửa sổ bật lên (Pop-up). Hãy cho phép Pop-up cho trang web này rồi thử lại.',
       needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
       hostname: safeHost,
       consoleUrl,
+      providersConsoleUrl,
     };
   }
 
@@ -234,17 +365,22 @@ export function classifyFirebaseAuthError(
       code: 'auth/network-request-failed',
       message: 'Lỗi kết nối mạng tới máy chủ Google/Firebase. Vui lòng kiểm tra Internet rồi thử lại.',
       needsAuthorizedDomain: false,
+      needsEmailPasswordProvider: false,
       hostname: safeHost,
       consoleUrl,
+      providersConsoleUrl,
     };
   }
 
   return {
     code: rawCode || 'auth/unknown',
-    message: rawMessage || 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.',
+    message: rawMessage || 'Không thể kết nối xác thực lúc này. Vui lòng thử lại.',
     needsAuthorizedDomain: false,
+    needsEmailPasswordProvider: false,
     hostname: safeHost,
     consoleUrl,
+    providersConsoleUrl,
   };
 }
+
 

@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
-import { Copy, Check, ExternalLink, ShieldAlert, X } from 'lucide-react';
+import { Copy, Check, ExternalLink, ShieldAlert, X, KeyRound } from 'lucide-react';
 
 interface FirebaseDomainHelpBannerProps {
+  mode?: 'authorized-domain' | 'email-password-provider';
   hostname: string;
   consoleUrl: string;
+  providersConsoleUrl?: string;
   onDismiss?: () => void;
 }
 
 export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> = ({
+  mode = 'authorized-domain',
   hostname,
   consoleUrl,
+  providersConsoleUrl,
   onDismiss,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -24,7 +28,6 @@ export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> =
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2500);
     } catch {
-      // Fallback copy if clipboard API blocked
       const input = document.createElement('input');
       input.value = safeHost;
       document.body.appendChild(input);
@@ -35,6 +38,67 @@ export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> =
       window.setTimeout(() => setCopied(false), 2500);
     }
   };
+
+  if (mode === 'email-password-provider') {
+    const targetUrl =
+      providersConsoleUrl ||
+      consoleUrl.replace(/\/authentication\/settings$/, '/authentication/providers');
+
+    return (
+      <div
+        data-testid="firebase-email-provider-help-banner"
+        className="p-4 rounded-2xl bg-sky-500/12 border border-sky-400/40 text-sky-100 text-xs space-y-3 shadow-lg"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <KeyRound className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-sky-300 text-xs sm:text-sm">
+                Bật Đăng Nhập Email & Mật Khẩu Đám Mây trên Firebase (chỉ làm 1 lần — 10 giây)
+              </div>
+              <p className="text-sky-100/85 mt-0.5 leading-relaxed">
+                Để tài khoản thí sinh & quản trị đăng ký bằng Email hoạt động đồng bộ trên <strong>mọi thiết bị, mọi tài khoản Chrome và web Render</strong> (không bao giờ bị mất tài khoản khi đổi máy), hãy bật tùy chọn Email/Password trên Firebase:
+              </p>
+            </div>
+          </div>
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="text-sky-300/80 hover:text-white p-1 cursor-pointer shrink-0"
+              aria-label="Đóng hướng dẫn Email/Password"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <ol className="list-decimal list-inside space-y-1 text-[11px] sm:text-xs text-sky-100/90 leading-relaxed pl-0.5">
+          <li>
+            Bấm nút <strong className="text-white">Mở Cài Đặt Sign-in Method</strong> bên dưới (đăng nhập Gmail chủ dự án).
+          </li>
+          <li>
+            Bấm <strong className="text-white">Add new provider</strong> → chọn <strong className="text-white">Email/Password</strong>.
+          </li>
+          <li>
+            Gạt bật công tắc <strong className="text-white">Enable</strong> đầu tiên → bấm <strong className="text-white">Save</strong>, sau đó quay lại đây đăng nhập hoặc đăng ký lại là đồng bộ toàn cầu!
+          </li>
+        </ol>
+
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <a
+            href={targetUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs transition shadow"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Mở Cài Đặt Sign-in Method (Email/Password)</span>
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -107,7 +171,7 @@ export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> =
           <span>Mở Cài Đặt Firebase (Authorized Domains)</span>
         </a>
         <span className="text-[11px] text-amber-200/75">
-          Lưu ý: Thí sinh trên Render vẫn đọc được đề & sách đã đẩy lên đám mây ngay cả khi dùng Email/Mật khẩu.
+          Lưu ý: Mọi đề thi & sách 3D đã đẩy lên Đám Mây sẽ hiển thị tức thì trên mọi thiết bị & Render.
         </span>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import { Exam, ExamAttempt, Question, User, QuestionResultBreakdown, ExamNotification, ExamCategory, ErrorNotebookItem, KnowledgeTopic, StudyDocument, DocumentPage, DailyAttendanceRecord, ExamScheduleItem, EnvConfig } from '../types';
 import { IndexedDbStorage } from './indexedDbStorage';
 import { CloudSyncService } from './cloudSync';
+import { sanitizeFirestoreId } from '../utils/pdfChunkUtils';
 
 export const ADMIN_CREDENTIALS = {
   email: 'nguyenthetai0309@gmail.com',
@@ -30,6 +31,7 @@ let indexedDbExamsCache: Exam[] = [];
 let cloudDocumentsCache: StudyDocument[] = [];
 let indexedDbDocumentsCache: StudyDocument[] = [];
 let cloudAttemptsCache: ExamAttempt[] = [];
+let cloudUsersCache: User[] = [];
 
 export const DEFAULT_EXAM_SCHEDULES: ExamScheduleItem[] = [
   {
@@ -905,6 +907,13 @@ export const StorageService = {
     }
   },
 
+  mergeCloudUsers(cloudUsers: User[]) {
+    cloudUsersCache = cloudUsers || [];
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { source: 'cloud_users' } }));
+    }
+  },
+
   /**
    * Returns live counts comparing local custom Admin items vs items already live on Firebase Cloud.
    */
@@ -918,8 +927,8 @@ export const StorageService = {
   } {
     const seedExamIds = new Set(INITIAL_EXAMS.map((e) => e.id));
     const seedDocIds = new Set(INITIAL_DOCUMENTS.map((d) => d.id));
-    const cloudExamIds = new Set(cloudExamsCache.map((e) => e.id));
-    const cloudDocIds = new Set(cloudDocumentsCache.map((d) => d.id));
+    const cloudExamIds = new Set(cloudExamsCache.map((e) => sanitizeFirestoreId(e.id, 'exam')));
+    const cloudDocIds = new Set(cloudDocumentsCache.map((d) => sanitizeFirestoreId(d.id, 'doc')));
 
     const customExams = this.getExams().filter((e) => !seedExamIds.has(e.id));
     const customDocs = this.getDocuments().filter((d) => !seedDocIds.has(d.id));
@@ -929,8 +938,8 @@ export const StorageService = {
       localCustomDocs: customDocs.length,
       cloudExams: cloudExamsCache.length,
       cloudDocs: cloudDocumentsCache.length,
-      pendingExams: customExams.filter((e) => !cloudExamIds.has(e.id)).length,
-      pendingDocs: customDocs.filter((d) => !cloudDocIds.has(d.id)).length,
+      pendingExams: customExams.filter((e) => !cloudExamIds.has(sanitizeFirestoreId(e.id, 'exam'))).length,
+      pendingDocs: customDocs.filter((d) => !cloudDocIds.has(sanitizeFirestoreId(d.id, 'doc'))).length,
     };
   },
 
@@ -1182,8 +1191,35 @@ export const StorageService = {
   },
 
   getUsers(): User[] {
-    const raw = localStorage.getItem(STORAGE_KEYS.USERS);
-    return raw ? JSON.parse(raw) : [];
+    let localUsers: User[] = [];
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.USERS);
+      localUsers = raw ? JSON.parse(raw) : [];
+    } catch {
+      localUsers = [];
+    }
+    const merged = new Map<string, User>();
+    for (const u of localUsers) {
+      if (u && u.id) merged.set(u.id, u);
+    }
+    for (const u of cloudUsersCache) {
+      if (u && u.id && !merged.has(u.id)) merged.set(u.id, u);
+    }
+    return Array.from(merged.values());
+  },
+
+  /**
+   * Pure check (without side effects) for whether an email+password matches an existing local-only account.
+   */
+  checkLocalCredentialsOnly(email: string, password: string): boolean {
+    const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail === ADMIN_CREDENTIALS.email.toLowerCase()) {
+      return password === ADMIN_CREDENTIALS.password;
+    }
+    const users = this.getUsers();
+    const found = users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
+    if (!found) return false;
+    return !found.password || found.password === password;
   },
 
   registerUser(name: string, email: string, school: string, password: string): { success: boolean; error?: string; user?: User } {
@@ -1295,7 +1331,12 @@ export const StorageService = {
     return this.getExams().find(e => e.id === id);
   },
 
-  saveExam(exam: Exam): { exam: Exam; notificationDispatched?: ExamNotification } {
+  saveExam(exam: Exam): {
+    exam: Exam;
+    notificationDispatched?: ExamNotification;
+    cloudSyncPromise: Promise<{ synced: boolean; reason?: string }>;
+  } {
+    exam.id = sanitizeFirestoreId(exam.id || `exam-${Date.now()}`, 'exam');
     exam.updatedAt = Date.now();
     if (!exam.createdAt) exam.createdAt = Date.now();
 
@@ -1337,9 +1378,20 @@ export const StorageService = {
     }
 
     // 5. Sync to Firebase Firestore so ALL student accounts on ALL devices see this exam immediately
-    CloudSyncService.publishExamToCloud(exam).catch((cloudErr) => {
-      console.warn('Cloud exam sync notice:', cloudErr);
-    });
+    const cloudSyncPromise = CloudSyncService.publishExamToCloud(exam)
+      .then((res) => {
+        if (res.synced) {
+          cloudExamsCache = [exam, ...cloudExamsCache.filter((e) => e.id !== exam.id)];
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { examId: exam.id, action: 'cloud_synced' } }));
+          }
+        }
+        return res;
+      })
+      .catch((cloudErr: any) => {
+        console.warn('Cloud exam sync notice:', cloudErr);
+        return { synced: false, reason: cloudErr?.message || 'Lỗi ghi Firestore' };
+      });
 
     // 6. Dispatch custom event so Admin and Candidate views update instantly
     if (typeof window !== 'undefined') {
@@ -1353,7 +1405,7 @@ export const StorageService = {
       notificationDispatched = this.dispatchExamNotification(exam);
     }
 
-    return { exam, notificationDispatched };
+    return { exam, notificationDispatched, cloudSyncPromise };
   },
 
   deleteExam(id: string) {
@@ -1834,6 +1886,7 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
     pdfBlob?: Blob | null,
     onProgress?: (percent: number, label: string) => void
   ): Promise<{ cloudSynced: boolean; reason?: string }> {
+    doc.id = sanitizeFirestoreId(doc.id || `doc-${Date.now()}`, 'doc');
     // 1. Save full document (with native PDF Blob) to IndexedDB & in-memory cache
     indexedDbDocumentsCache = [doc, ...indexedDbDocumentsCache.filter((d) => d.id !== doc.id)];
     try {

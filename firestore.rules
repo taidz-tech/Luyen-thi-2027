@@ -268,7 +268,7 @@ service cloud.firestore {
 
     // Shared Published Exams Catalog
     match /exams/{examId} {
-      allow get: if isValidId(examId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(examId) && (isAdmin() || (resource != null && existing().visibility == 'public'));
       allow list: if existing().visibility == 'public' || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(examId)
@@ -290,7 +290,7 @@ service cloud.firestore {
 
     // Shared 3D E-Book & Study Library
     match /documents/{docId} {
-      allow get: if isValidId(docId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(docId) && (isAdmin() || (resource != null && existing().visibility == 'public'));
       allow list: if existing().visibility == 'public' || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(docId)
@@ -318,8 +318,14 @@ service cloud.firestore {
       match /pdfChunks/{chunkId} {
         allow get: if isValidId(docId)
           && isValidId(chunkId)
-          && (existing().visibility == 'public' || isAdmin())
-          && (get(/databases/$(database)/documents/documents/$(docId)).data.visibility == 'public' || isAdmin());
+          && (
+            isAdmin() || (
+              resource != null
+              && existing().visibility == 'public'
+              && exists(/databases/$(database)/documents/documents/$(docId))
+              && get(/databases/$(database)/documents/documents/$(docId)).data.visibility == 'public'
+            )
+          );
         allow list: if isValidId(docId)
           && (existing().visibility == 'public' || isAdmin())
           && (get(/databases/$(database)/documents/documents/$(docId)).data.visibility == 'public' || isAdmin());
@@ -346,9 +352,12 @@ service cloud.firestore {
     // Student Exam Attempts & Leaderboard (PII-Free)
     match /attempts/{attemptId} {
       allow get: if isValidId(attemptId) && (
-        existing().isPublicLeaderboard == true ||
-        (isSignedIn() && existing().userId == request.auth.uid) ||
-        isAdmin()
+        isAdmin() || (
+          resource != null && (
+            existing().isPublicLeaderboard == true ||
+            (isSignedIn() && existing().userId == request.auth.uid)
+          )
+        )
       );
       allow list: if existing().isPublicLeaderboard == true ||
         (isSignedIn() && existing().userId == request.auth.uid) ||
@@ -369,7 +378,7 @@ service cloud.firestore {
 
     // Shared Official Exam Countdown Schedules
     match /schedules/{scheduleId} {
-      allow get: if isValidId(scheduleId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(scheduleId) && (isAdmin() || (resource != null && existing().visibility == 'public'));
       allow list: if existing().visibility == 'public' || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(scheduleId)

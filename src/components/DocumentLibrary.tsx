@@ -1,6 +1,8 @@
 import React, { useState, useRef } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { StudyDocument, User, STANDARD_SUBJECTS, DocumentPage } from '../types';
 import { StorageService } from '../services/storage';
+import { auth } from '../services/firebase';
 import { CloudSyncService } from '../services/cloudSync';
 import { PdfRendererService } from '../services/pdfRenderer';
 import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
@@ -45,6 +47,7 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
   const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
   const [isSyncingAll, setIsSyncingAll] = useState<boolean>(false);
   const [isRefreshingCloud, setIsRefreshingCloud] = useState<boolean>(false);
+  const [cloudAuthStatus, setCloudAuthStatus] = useState(() => CloudSyncService.getCloudAuthStatus());
 
   const [newTitle, setNewTitle] = useState<string>('');
   const [newSubject, setNewSubject] = useState<string>('Toán');
@@ -62,9 +65,18 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
 
   React.useEffect(() => {
     refreshDocs();
-    const handleUpdate = () => refreshDocs();
+    const handleUpdate = () => {
+      refreshDocs();
+      setCloudAuthStatus(CloudSyncService.getCloudAuthStatus());
+    };
+    const unsubAuth = onAuthStateChanged(auth, handleUpdate);
     window.addEventListener('vact_documents_updated', handleUpdate);
-    return () => window.removeEventListener('vact_documents_updated', handleUpdate);
+    window.addEventListener('vact_cloud_metrics_updated', handleUpdate);
+    return () => {
+      unsubAuth();
+      window.removeEventListener('vact_documents_updated', handleUpdate);
+      window.removeEventListener('vact_cloud_metrics_updated', handleUpdate);
+    };
   }, []);
 
   const [parsedTextPages, setParsedTextPages] = useState<DocumentPage[]>([]);
@@ -471,10 +483,17 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
                   <span>Tải Lại Từ Cloud</span>
                 </button>
               </div>
+              {!cloudAuthStatus.isCloudAdmin && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-amber-200 text-xs leading-relaxed">
+                  <strong>Lưu ý đồng bộ thiết bị khác &amp; Render:</strong> Phiên Quản Trị hiện chưa kết nối xác thực Đám Mây Firebase. Sách tải lên sẽ chỉ nằm trên máy này cho đến khi bạn bấm <strong>&ldquo;Đẩy Sách 3D Lên Cloud&rdquo;</strong> để kết nối Google Quản Trị!
+                </div>
+              )}
               {domainAuthHelp && (
                 <FirebaseDomainHelpBanner
+                  mode={domainAuthHelp.needsEmailPasswordProvider ? 'email-password-provider' : 'authorized-domain'}
                   hostname={domainAuthHelp.hostname}
                   consoleUrl={domainAuthHelp.consoleUrl}
+                  providersConsoleUrl={domainAuthHelp.providersConsoleUrl}
                   onDismiss={() => setDomainAuthHelp(null)}
                 />
               )}

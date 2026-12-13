@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { Exam, ExamAttempt, Question, User, RubricStep, ExamNotification, ExamCategory, AiProvider, AiTier } from '../types';
 import { StorageService } from '../services/storage';
+import { auth } from '../services/firebase';
 import { CloudSyncService } from '../services/cloudSync';
 import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
 import { FirebaseDomainHelpBanner } from './FirebaseDomainHelpBanner';
@@ -100,27 +102,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
   const [cloudSyncMsg, setCloudSyncMsg] = useState<string | null>(null);
   const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
-  const [isCloudAdminLinked, setIsCloudAdminLinked] = useState<boolean>(
-    () => CloudSyncService.getCloudAuthStatus().isCloudAdmin
-  );
+  const [cloudAuthStatus, setCloudAuthStatus] = useState(() => CloudSyncService.getCloudAuthStatus());
+  const isCloudAdminLinked = cloudAuthStatus.isCloudAdmin;
   const [syncInventory, setSyncInventory] = useState(() => StorageService.getSyncInventoryCounts());
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const updateInventory = () => {
       setSyncInventory(StorageService.getSyncInventoryCounts());
-      setIsCloudAdminLinked(CloudSyncService.getCloudAuthStatus().isCloudAdmin);
+      setCloudAuthStatus(CloudSyncService.getCloudAuthStatus());
     };
     updateInventory();
+    const unsubAuth = onAuthStateChanged(auth, updateInventory);
     window.addEventListener('vact_exams_updated', updateInventory);
     window.addEventListener('vact_documents_updated', updateInventory);
     window.addEventListener('vact_cloud_metrics_updated', updateInventory);
     return () => {
+      unsubAuth();
       window.removeEventListener('vact_exams_updated', updateInventory);
       window.removeEventListener('vact_documents_updated', updateInventory);
       window.removeEventListener('vact_cloud_metrics_updated', updateInventory);
     };
   }, []);
+
+  const handleResendAdminVerification = async () => {
+    try {
+      await CloudSyncService.resendVerificationEmail();
+      setCloudSyncMsg('Đã gửi lại đường link xác minh vào Gmail của bạn. Hãy mở Gmail bấm xác nhận rồi bấm "Tôi đã xác minh".');
+    } catch (err: any) {
+      setCloudSyncMsg('Không thể gửi email xác minh lúc này: ' + (err?.message || 'Vui lòng thử lại sau 1 phút.'));
+    }
+  };
+
+  const handleCheckAdminVerification = async () => {
+    setIsCloudSyncing(true);
+    setCloudSyncMsg('Đang kiểm tra trạng thái xác minh Email Quản Trị...');
+    try {
+      const { status } = await CloudSyncService.reloadCloudAuthUser();
+      setCloudAuthStatus(status);
+      if (status.isCloudAdmin) {
+        const res = await StorageService.syncAllLocalAdminDataToCloud((m) => setCloudSyncMsg(m));
+        setSyncInventory(StorageService.getSyncInventoryCounts());
+        setCloudSyncMsg(
+          `Xác minh Quản Trị Đám Mây thành công! Đã đồng bộ ${res.totalCloudExams} đề thi và ${res.totalCloudDocs} sách 3D lên Firebase Cloud cho mọi thiết bị & Render.`
+        );
+        onExamsUpdated();
+      } else {
+        setCloudSyncMsg('Email vẫn chưa được xác minh. Hãy mở hộp thư Gmail (kiểm tra cả mục Spam) và bấm vào đường link xác nhận.');
+      }
+    } catch (err: any) {
+      setCloudSyncMsg('Lỗi kiểm tra xác minh: ' + (err?.message || 'Vui lòng thử lại.'));
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
 
   const handleAdminCloudSync = async () => {
     setIsCloudSyncing(true);
@@ -132,7 +167,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setCloudSyncMsg('Vui lòng chọn tài khoản Google Quản Trị Viên trong cửa sổ bật lên...');
         await CloudSyncService.signInWithGoogle();
         status = CloudSyncService.getCloudAuthStatus();
-        setIsCloudAdminLinked(status.isCloudAdmin);
+        setCloudAuthStatus(status);
       }
       if (!status.isCloudAdmin) {
         setCloudSyncMsg('Tài khoản Google vừa chọn chưa thuộc danh sách Quản Trị Viên.');
@@ -966,7 +1001,9 @@ D. I(-1; -2; -3)`);
         updatedAt: Date.now(),
       };
 
-      const { notificationDispatched } = StorageService.saveExam(examToSave);
+      const { notificationDispatched, cloudSyncPromise } = StorageService.saveExam(examToSave);
+      const cloudRes = await cloudSyncPromise;
+      setSyncInventory(StorageService.getSyncInventoryCounts());
       onExamsUpdated();
 
       if (notificationDispatched) {
@@ -977,11 +1014,20 @@ D. I(-1; -2; -3)`);
       setRawText('');
       setExamTitle('');
       setUploadedFile(null);
-      setAiSuccessMsg(
-        examToSave.examType === 'official'
-          ? `Đã đăng tải kỳ thi chính thức và đồng bộ hóa ngay lập tức tới toàn bộ thí sinh!`
-          : 'Đã lưu và xuất bản đề thi thành công! Đã cập nhật tức thì trên giao diện thí sinh.'
-      );
+      if (cloudRes.synced) {
+        setAiSuccessMsg(
+          examToSave.examType === 'official'
+            ? 'Đã đăng tải kỳ thi chính thức & ĐỒNG BỘ ĐÁM MÂY FIREBASE thành công! Mọi thiết bị, tài khoản Google khác & Render đều thấy ngay.'
+            : 'Đã lưu & ĐỒNG BỘ LÊN ĐÁM MÂY FIREBASE thành công! Mọi thiết bị, trình duyệt khác & toàn bộ thí sinh đã thấy đề thi này.'
+        );
+      } else {
+        setCloudSyncMsg(
+          `Đề thi "${examToSave.title}" mới chỉ lưu trên máy này (CHƯA lên Đám Mây Firebase): ${cloudRes.reason || 'Chưa kết nối tài khoản Quản Trị Cloud'}. Hãy bấm "Kết Nối Google & Đồng Bộ Đám Mây" ở phía trên để đẩy sang Render & thiết bị khác!`
+        );
+        setAiSuccessMsg(
+          `Đã lưu đề thi "${examToSave.title}" trên thiết bị này. Lưu ý: bấm "Kết Nối Google & Đồng Bộ Đám Mây" ở thanh trên để hiện trên thiết bị khác & Render.`
+        );
+      }
       setActiveTab(examToSave.examType === 'official' ? 'email_broadcasts' : 'manage_exams');
     } catch (err: any) {
       console.error('Lỗi lưu đề thi:', err);
@@ -1149,24 +1195,71 @@ D. I(-1; -2; -3)`);
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
               <Cloud className="w-4 h-4" />
-              Đang trực tuyến trên Firebase Cloud (Render & Thí sinh thấy ngay):
+              Đang trực tuyến trên Firebase Cloud (Render & mọi thiết bị thấy ngay):
             </span>
             <span className="font-mono font-bold text-white px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30">
               {syncInventory.cloudExams} đề thi • {syncInventory.cloudDocs} sách 3D
             </span>
           </div>
-          {(syncInventory.pendingExams > 0 || syncInventory.pendingDocs > 0) && (
+          {isCloudAdminLinked ? (
+            <span className="text-emerald-300 font-semibold">
+              Đã kết nối Quản Trị Đám Mây ({cloudAuthStatus.firebaseEmail}) — Tự động đồng bộ mọi thiết bị
+            </span>
+          ) : (
             <span className="text-amber-300 font-semibold">
-              Còn {syncInventory.pendingExams} đề & {syncInventory.pendingDocs} sách mới trên máy này chưa đẩy lên Cloud — bấm &ldquo;Đẩy Lên Đám Mây&rdquo; để đồng bộ sang Render!
+              Chế độ cục bộ — Cần kết nối Cloud để đồng bộ sang thiết bị khác & Render
             </span>
           )}
         </div>
 
+        {!isCloudAdminLinked && cloudAuthStatus.isUnverifiedAdminEmail && (
+          <div className="px-4 py-3 rounded-xl bg-sky-500/12 border border-sky-400/40 text-sky-100 text-xs flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Tài khoản Quản Trị <strong>{cloudAuthStatus.firebaseEmail}</strong> chưa xác minh Gmail nên Firebase chưa cấp quyền ghi Đám Mây. Hãy mở Gmail bấm link xác nhận 1 lần rồi bấm &ldquo;Tôi đã xác minh&rdquo;.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResendAdminVerification}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-200 font-bold text-xs cursor-pointer transition"
+              >
+                Gửi lại link Gmail
+              </button>
+              <button
+                type="button"
+                onClick={handleCheckAdminVerification}
+                disabled={isCloudSyncing}
+                className="px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs cursor-pointer transition disabled:opacity-60"
+              >
+                Tôi đã xác minh — Kích hoạt Cloud
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!isCloudAdminLinked && !cloudAuthStatus.isUnverifiedAdminEmail && (
+          <div className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Bạn đang đăng nhập chế độ cục bộ — mọi đề thi & sách 3D tải lên lúc này chỉ nằm trên trình duyệt hiện tại (đổi thiết bị hoặc tài khoản Chrome khác sẽ không thấy). Hãy bấm <strong>&ldquo;Kết Nối Google &amp; Đồng Bộ Đám Mây&rdquo;</strong> để tự động đồng bộ toàn cầu!
+            </span>
+          </div>
+        )}
+
+        {(syncInventory.pendingExams > 0 || syncInventory.pendingDocs > 0) && (
+          <div className="px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Còn {syncInventory.pendingExams} đề &amp; {syncInventory.pendingDocs} sách mới trên máy này chưa đẩy lên Cloud — bấm &ldquo;Đẩy Lên Đám Mây&rdquo; để đồng bộ sang Render &amp; mọi thiết bị!
+            </span>
+          </div>
+        )}
+
         {domainAuthHelp && (
           <div>
             <FirebaseDomainHelpBanner
+              mode={domainAuthHelp.needsEmailPasswordProvider ? 'email-password-provider' : 'authorized-domain'}
               hostname={domainAuthHelp.hostname}
               consoleUrl={domainAuthHelp.consoleUrl}
+              providersConsoleUrl={domainAuthHelp.providersConsoleUrl}
               onDismiss={() => setDomainAuthHelp(null)}
             />
           </div>

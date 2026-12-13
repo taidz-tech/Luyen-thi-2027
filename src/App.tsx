@@ -74,14 +74,33 @@ export default function App() {
       StorageService.mergeCloudSchedules(cloudSchedules);
     });
 
-    // Listen for Firebase Google Auth state & auto-sync Admin's existing local exams/3D ebooks once
-    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser && fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
-        if (autoMigratedUidRef.current !== fbUser.uid) {
-          autoMigratedUidRef.current = fbUser.uid;
-          StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
-            console.warn('Auto cloud sync notice:', err);
-          });
+    // Immediate one-shot cloud fetch on startup so fresh devices / Render cold starts render cloud catalog right away
+    StorageService.refreshFromCloudNow().catch((err) => {
+      console.warn('Initial cloud catalog pull notice:', err);
+    });
+
+    // Listen for Firebase Auth state (Google OR Email/Password) -> restore session & auto-sync Admin data
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        try {
+          const syncedUser = await CloudSyncService.syncVerifiedUserProfileToFirestore(fbUser);
+          StorageService.setCloudUserSession(syncedUser);
+          setCurrentUser(syncedUser);
+        } catch (err) {
+          console.warn('Cloud session restore notice:', err);
+        }
+
+        if (fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
+          CloudSyncService.fetchCloudUsersForAdmin()
+            .then((cloudUsers) => StorageService.mergeCloudUsers(cloudUsers))
+            .catch(() => {});
+
+          if (autoMigratedUidRef.current !== fbUser.uid) {
+            autoMigratedUidRef.current = fbUser.uid;
+            StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
+              console.warn('Auto cloud sync notice:', err);
+            });
+          }
         }
       }
     });

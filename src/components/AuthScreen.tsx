@@ -4,7 +4,7 @@ import { CloudSyncService } from '../services/cloudSync';
 import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
 import { FirebaseDomainHelpBanner } from './FirebaseDomainHelpBanner';
 import { User } from '../types';
-import { GraduationCap, Lock, Mail, User as UserIcon, School, Sparkles, ArrowRight, CheckCircle2, AlertCircle, Shield, Cloud } from 'lucide-react';
+import { GraduationCap, Lock, Mail, User as UserIcon, School, Sparkles, ArrowRight, CheckCircle2, AlertCircle, Shield, Cloud, RefreshCw } from 'lucide-react';
 
 interface AuthScreenProps {
   onSuccess: (user: User) => void;
@@ -21,13 +21,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
 
   const [error, setError] = useState<string | null>(null);
-  const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
+  const [authHelp, setAuthHelp] = useState<ClassifiedAuthError | null>(null);
+  const [showLocalFallbackBtn, setShowLocalFallbackBtn] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleGoogleSignIn = async () => {
     setError(null);
-    setDomainAuthHelp(null);
+    setAuthHelp(null);
+    setShowLocalFallbackBtn(false);
     setGoogleLoading(true);
     try {
       const cloudUser = await CloudSyncService.signInWithGoogle();
@@ -44,8 +47,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         typeof window !== 'undefined' ? window.location.hostname : '',
         CloudSyncService.getProjectId()
       );
-      if (classified.needsAuthorizedDomain) {
-        setDomainAuthHelp(classified);
+      if (classified.needsAuthorizedDomain || classified.needsEmailPasswordProvider) {
+        setAuthHelp(classified);
       } else {
         setError(classified.message);
       }
@@ -54,25 +57,73 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     }
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLocalFallbackLogin = () => {
+    setError(null);
+    const res = StorageService.login(email, password);
+    if (res.success && res.user) {
+      onSuccess(res.user);
+    } else {
+      setError(res.error || 'Email hoặc mật khẩu không chính xác trên thiết bị này.');
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setAuthHelp(null);
+    setShowLocalFallbackBtn(false);
     if (!email || !password) {
       setError('Vui lòng nhập đầy đủ Email và Mật khẩu.');
       return;
     }
 
-    const res = StorageService.login(email, password);
-    if (res.success && res.user) {
-      onSuccess(res.user);
-    } else {
-      setError(res.error || 'Email hoặc mật khẩu không chính xác.');
+    setIsSubmitting(true);
+    try {
+      const { user, emailVerified } = await CloudSyncService.signInWithEmailPassword(email, password);
+      StorageService.setCloudUserSession(user);
+      setSuccessMsg(
+        user.role === 'admin'
+          ? emailVerified
+            ? 'Đăng nhập Quản Trị Viên Đám Mây thành công! Mọi đề thi & sách 3D đã sẵn sàng đồng bộ.'
+            : 'Đăng nhập thành công! Lưu ý: hãy xác minh Email Quản Trị trong Gmail để bật quyền đẩy đề/sách lên Đám Mây.'
+          : 'Đăng nhập tài khoản Đám Mây thành công! Đang tải kho đề & sách 3D...'
+      );
+      setTimeout(() => onSuccess(user), 350);
+    } catch (err: any) {
+      const classified = classifyFirebaseAuthError(
+        err,
+        typeof window !== 'undefined' ? window.location.hostname : '',
+        CloudSyncService.getProjectId()
+      );
+      if (classified.needsEmailPasswordProvider) {
+        setAuthHelp(classified);
+        // Only reveal explicit local-only entry if a matching local account already exists on this browser
+        const localCheck = StorageService.checkLocalCredentialsOnly(email, password);
+        setShowLocalFallbackBtn(localCheck);
+      } else if (classified.needsAuthorizedDomain) {
+        setAuthHelp(classified);
+      } else {
+        // Also check if user has a legacy local-only account from before Cloud Auth upgrade
+        const localCheck = StorageService.checkLocalCredentialsOnly(email, password);
+        if (localCheck) {
+          setError(
+            'Tài khoản này trước đây chỉ được tạo cục bộ trên trình duyệt này, chưa có trên Đám Mây Firebase. Hãy đăng ký lại 1 lần để đưa lên Đám Mây (dùng mọi thiết bị), hoặc bấm nút vào tạm bên dưới.'
+          );
+          setShowLocalFallbackBtn(true);
+        } else {
+          setError(classified.message);
+        }
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setAuthHelp(null);
+    setShowLocalFallbackBtn(false);
     if (!name || !email || !school || !password) {
       setError('Vui lòng điền đầy đủ các thông tin: Họ tên, Email, Trường học, Mật khẩu.');
       return;
@@ -86,14 +137,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
       return;
     }
 
-    const res = StorageService.registerUser(name, email, school, password);
-    if (res.success && res.user) {
-      setSuccessMsg('Đăng ký tài khoản thí sinh thành công! Đang chuyển hướng...');
-      setTimeout(() => {
-        if (res.user) onSuccess(res.user);
-      }, 700);
-    } else {
-      setError(res.error || 'Đăng ký không thành công.');
+    setIsSubmitting(true);
+    try {
+      const { user, emailVerificationSent } = await CloudSyncService.registerWithEmailPassword(
+        name,
+        email,
+        school,
+        password
+      );
+      StorageService.setCloudUserSession(user);
+      setSuccessMsg(
+        emailVerificationSent
+          ? 'Đăng ký tài khoản Đám Mây thành công (dùng được trên mọi thiết bị & Render)! Đã gửi email xác minh vào hộp thư của bạn. Đang vào phòng thi...'
+          : 'Đăng ký tài khoản Đám Mây thành công (dùng được trên mọi thiết bị & Render)! Đang vào phòng thi...'
+      );
+      setTimeout(() => onSuccess(user), 900);
+    } catch (err: any) {
+      const classified = classifyFirebaseAuthError(
+        err,
+        typeof window !== 'undefined' ? window.location.hostname : '',
+        CloudSyncService.getProjectId()
+      );
+      if (classified.needsEmailPasswordProvider || classified.needsAuthorizedDomain) {
+        setAuthHelp(classified);
+      } else {
+        setError(classified.message);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -115,7 +186,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
             Cổng Luyện Thi Hoàng Gia 2027
           </h1>
           <p className="mt-2 text-sm sm:text-base text-slate-300 max-w-md mx-auto">
-            Hệ thống thi thử & ôn tập trọng điểm <span className="text-amber-400 font-semibold">THPTQG & V-ACT 2027</span> chuẩn cấu trúc mới, tích hợp trợ lý Gemini AI.
+            Hệ thống thi thử & ôn tập trọng điểm <span className="text-amber-400 font-semibold">THPTQG & V-ACT 2027</span> đồng bộ đám mây trên mọi thiết bị.
           </p>
         </div>
 
@@ -127,7 +198,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
           {/* Tab Selector */}
           <div className="flex p-1 bg-slate-950/60 rounded-xl border border-slate-800 mb-6">
             <button
-              onClick={() => { setTab('login'); setError(null); }}
+              type="button"
+              onClick={() => { setTab('login'); setError(null); setAuthHelp(null); setShowLocalFallbackBtn(false); }}
               className={`flex-1 py-2.5 text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
                 tab === 'login'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md shadow-amber-500/25 font-bold'
@@ -138,7 +210,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
               Đăng Nhập
             </button>
             <button
-              onClick={() => { setTab('register'); setError(null); }}
+              type="button"
+              onClick={() => { setTab('register'); setError(null); setAuthHelp(null); setShowLocalFallbackBtn(false); }}
               className={`flex-1 py-2.5 text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
                 tab === 'register'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md shadow-amber-500/25 font-bold'
@@ -158,13 +231,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
             </div>
           )}
 
-          {domainAuthHelp && (
+          {authHelp && (
             <div className="mb-4 animate-in fade-in">
               <FirebaseDomainHelpBanner
-                hostname={domainAuthHelp.hostname}
-                consoleUrl={domainAuthHelp.consoleUrl}
-                onDismiss={() => setDomainAuthHelp(null)}
+                mode={authHelp.needsEmailPasswordProvider ? 'email-password-provider' : 'authorized-domain'}
+                hostname={authHelp.hostname}
+                consoleUrl={authHelp.consoleUrl}
+                providersConsoleUrl={authHelp.providersConsoleUrl}
+                onDismiss={() => setAuthHelp(null)}
               />
+            </div>
+          )}
+
+          {showLocalFallbackBtn && (
+            <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>Bạn có thể vào tạm tài khoản cục bộ trên trình duyệt này (lưu ý: không tự đồng bộ sang máy khác cho tới khi bật Email/Password hoặc đăng nhập Google).</span>
+              <button
+                type="button"
+                onClick={handleLocalFallbackLogin}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 font-bold text-xs shrink-0 cursor-pointer transition"
+              >
+                Vào Tạm Chế Độ Cục Bộ
+              </button>
             </div>
           )}
 
@@ -175,12 +263,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
             </div>
           )}
 
-          {/* Google Cloud Sign-In (Primary for Admin Cloud Sync & Instant Student Access) */}
+          {/* Google Cloud Sign-In (Primary for Admin Cloud Sync & Instant Cross-Device Student Access) */}
           <div className="mb-5">
             <button
               type="button"
               onClick={handleGoogleSignIn}
-              disabled={googleLoading}
+              disabled={googleLoading || isSubmitting}
               className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-sm shadow-lg transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
             >
               <Cloud className="w-4 h-4 text-sky-600" />
@@ -192,7 +280,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
             </button>
             <div className="flex items-center gap-3 my-4">
               <div className="h-px flex-1 bg-slate-800" />
-              <span className="text-[11px] text-slate-500 font-medium">hoặc dùng Email & Mật khẩu</span>
+              <span className="text-[11px] text-slate-500 font-medium">hoặc dùng Tài khoản Email & Mật khẩu Đám Mây</span>
               <div className="h-px flex-1 bg-slate-800" />
             </div>
           </div>
@@ -232,10 +320,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-sm tracking-wide shadow-lg shadow-amber-500/30 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 mt-2 cursor-pointer"
+                disabled={isSubmitting || googleLoading}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-sm tracking-wide shadow-lg shadow-amber-500/30 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 mt-2 cursor-pointer disabled:opacity-60"
               >
-                Vào Phòng Thi / Bảng Điều Khiển
-                <ArrowRight className="w-4 h-4" />
+                {isSubmitting ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Đang xác thực trên Đám Mây...
+                  </>
+                ) : (
+                  <>
+                    Vào Phòng Thi / Bảng Điều Khiển
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
           ) : (
@@ -319,10 +417,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-sm tracking-wide shadow-lg shadow-amber-500/30 hover:scale-[1.01] transition-all flex items-center justify-center gap-2 mt-3 cursor-pointer"
+                disabled={isSubmitting || googleLoading}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-sm tracking-wide shadow-lg shadow-amber-500/30 hover:scale-[1.01] transition-all flex items-center justify-center gap-2 mt-3 cursor-pointer disabled:opacity-60"
               >
-                Hoàn Tất Đăng Ký & Vào Phòng Thi
-                <ArrowRight className="w-4 h-4" />
+                {isSubmitting ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Đang tạo tài khoản Đám Mây...
+                  </>
+                ) : (
+                  <>
+                    Hoàn Tất Đăng Ký & Vào Phòng Thi
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
           )}
@@ -331,7 +439,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
           <div className="mt-6 pt-4 border-t border-slate-800 text-center">
             <div className="inline-flex items-center gap-1.5 text-xs text-slate-400">
               <Shield className="w-3.5 h-3.5 text-amber-400" />
-              <span>Hệ thống bảo mật dữ liệu thi và phân quyền quản trị chuẩn khảo thí quốc gia 2027.</span>
+              <span>Tài khoản & kho đề được đồng bộ qua Đám Mây Firebase — đăng nhập chung trên mọi thiết bị & trình duyệt.</span>
             </div>
           </div>
         </div>
