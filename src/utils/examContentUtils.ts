@@ -1,16 +1,46 @@
+import { extractDeclaredPassageRange } from './passageGroups.ts';
+
 /**
  * Pure utilities for high-fidelity exam document extraction & real-exam visual formatting:
  * 1. DOCX HTML <table> -> Markdown pipe table conversion (preserves multi-column V-ACT/THPTQG data tables)
- * 2. Smart long-exam chunking at exact question boundaries (prevents missing/truncated questions on 40-120Q files)
- * 3. Rich exam HTML renderer supporting bordered numeric tables, lyrical poetry blocks ([POEM] & auto-detected stanzas),
+ * 2. Exact 1:1 source question cataloging (separates trailing answer keys, handles per-section numbering resets)
+ * 3. Smart long-exam chunking at exact question boundaries with stimulus range expiry (prevents bleeding & truncation)
+ * 4. Deterministic reconciliation & missing-slot recovery helpers so AI outputs match source count 1:1
+ * 5. Rich exam HTML renderer supporting bordered numeric tables, lyrical poetry blocks ([POEM] & auto-detected stanzas),
  *    and safe formatting tags while leaving @@MATHSLOTn@@ KaTeX placeholders untouched.
  */
+
+export interface SourceQuestionSlot {
+  slotIndex: number; // 1-based global slot index across the entire exam (1..N)
+  displayNumber: number; // Number written in file (e.g. 1..12, then 1..4 in Part II, or 1..120 in V-ACT)
+  sectionHeader: string; // Active section header immediately preceding this question
+  stimulusBlock: string; // Active non-expired shared stimulus block (empty if standalone or expired)
+  stimulusEndNum: number | null; // Declared end number of the active stimulus, if any
+  rawText: string; // Exact source text of this question
+}
+
+export interface SourceQuestionCatalog {
+  examBodyText: string; // Exam body only (trailing answer key / solution section removed)
+  answerKeyText: string; // Separated trailing answer key / detailed solution section (for AI grading reference only)
+  slots: SourceQuestionSlot[];
+  expectedCount: number;
+  isOverleafLatex: boolean;
+}
 
 export interface ExamTextChunk {
   text: string;
   activeStimulus: string;
   chunkIndex: number;
   totalChunks: number;
+  slotIndices: number[];
+  slotLabels: string[];
+}
+
+export interface ReconcileResult {
+  orderedQuestions: any[];
+  missingSlots: SourceQuestionSlot[];
+  duplicatesRemoved: number;
+  extrasRemoved: number;
 }
 
 function decodeBasicHtmlEntities(input: string): string {
@@ -97,11 +127,279 @@ export function convertHtmlTablesToMarkdown(html: string): string {
   });
 }
 
+// Match explicit question headers at line start (excluding range headers like "Câu 26-30:" or "Câu 26 đến 30")
+const EXPLICIT_QUESTION_LINE_RE =
+  /^\s*(?:\*\*|__)?(?:câu(?:\s+hỏi)?|question|bài)\s+(\d{1,3})(?:\*\*|__)?\s*[\.\:\)\-–—](?!\s*\d{1,3}\b)/i;
+const EXPLICIT_QUESTION_SPACE_RE =
+  /^\s*(?:câu|question)\s+(\d{1,3})\s+(?!(?:đến|tới|to|[-–—]|và|and|,|\d))/i;
+const QUESTION_RANGE_HEADER_RE =
+  /^\s*(?:(?:các\s+)?câu(?:\s+hỏi)?|questions?|items?)\s+(?:từ\s+|from\s+)?\d{1,3}\s*(?:đến(?:\s+câu)?|tới(?:\s+câu)?|to|[-–—]|,\s*\d{1,3})/i;
+const SECTION_HEADER_RE =
+  /^\s*(?:\*\*|__)?(?:phần\s+(?:i|ii|iii|iv|v|\d+)|part\s+(?:i|ii|iii|iv|v|\d+)|chủ\s+đề\s+\d+|lĩnh\s+vực\s+\d+|(?:i|ii|iii|iv)\.\s*(?:câu\s+hỏi|trắc\s+nghiệm|đúng\s*[\/-]\s*sai|trả\s+lời\s+ngắn|tự\s+luận|tiếng\s+việt|tiếng\s+anh|toán\s+học|tư\s+duy|khoa\s+học))/i;
+const STIMULUS_START_RE =
+  /^\s*(?:\*\*|__)?(?:dựa\s+vào\s+(?:thông\s+tin|đoạn|bảng|biểu\s+đồ|dữ\s+liệu|ngữ\s+liệu)|đọc\s+(?:đoạn|văn\s+bản|bài\s+thơ|thông\s+tin|kỹ\s+đoạn)|read\s+the\s+following|use\s+the\s+following|mark\s+the\s+letter|questions?\s+(?:from\s+)?\d{1,3}\s*(?:-|–|—|to|đến)\s*\d{1,3})/i;
+const TRAILING_ANSWER_SECTION_RE =
+  /^\s*(?:#{1,4}\s*)?(?:\*\*|__)?(?:bảng\s+đáp\s+án|đáp\s+án\s+chi\s+tiết|đáp\s+án\s*[-–—:&]\s*hướng\s+dẫn\s+(?:chấm|giải)|hướng\s+dẫn\s+(?:chấm|giải\s+chi\s+tiết)|lời\s+giải\s+chi\s+tiết|đáp\s+án\s+tham\s+khảo|đáp\s+án\s+đề\s+thi|answer\s+key|đáp\s+án\s*[:.]?\s*$)/i;
+const EXAM_END_MARKER_RE = /^\s*[-=*_~]{2,}\s*hết\s*[-=*_~]{2,}\s*$|^\s*hết\s*$/i;
+
+function matchQuestionLineNumber(line: string, allowBareNumbers: boolean): number | null {
+  if (QUESTION_RANGE_HEADER_RE.test(line)) return null;
+  if (STIMULUS_START_RE.test(line)) return null;
+
+  const m1 = line.match(EXPLICIT_QUESTION_LINE_RE);
+  if (m1) {
+    const n = parseInt(m1[1], 10);
+    return Number.isFinite(n) && n >= 1 && n <= 300 ? n : null;
+  }
+
+  const m2 = line.match(EXPLICIT_QUESTION_SPACE_RE);
+  if (m2) {
+    // Ensure there's actual question content after "Câu N " (at least 6 non-space chars)
+    const rest = line.slice(m2[0].length).trim();
+    if (rest.length >= 6) {
+      const n = parseInt(m2[1], 10);
+      return Number.isFinite(n) && n >= 1 && n <= 300 ? n : null;
+    }
+  }
+
+  if (allowBareNumbers) {
+    const m3 = line.match(/^\s*(\d{1,3})\s*[\.\)]\s+(\S.*)$/);
+    if (m3) {
+      const n = parseInt(m3[1], 10);
+      const rest = m3[2].trim();
+      // Avoid short list items like "1. A" or years like "2025."
+      if (Number.isFinite(n) && n >= 1 && n <= 200 && rest.length >= 8) {
+        return n;
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
- * Counts distinct question headers in source exam text (e.g. "Câu 1.", "Câu 2:", "Question 15.")
+ * Separates trailing Answer Key / Solution section from the exam body so answer tables
+ * are NEVER mistakenly parsed as extra exam questions, while still kept for AI grading reference.
+ */
+function splitExamBodyAndAnswerKey(normalizedText: string): {
+  examBodyText: string;
+  answerKeyText: string;
+} {
+  const lines = normalizedText.split('\n');
+  let seenQuestions = 0;
+  let splitLineIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (matchQuestionLineNumber(line, false) !== null) {
+      seenQuestions++;
+    }
+
+    // Only split after at least 2 real exam questions have already been encountered
+    if (seenQuestions >= 2) {
+      if (TRAILING_ANSWER_SECTION_RE.test(line.trim())) {
+        splitLineIdx = i;
+        break;
+      }
+
+      if (EXAM_END_MARKER_RE.test(line.trim())) {
+        // Look ahead to see if remaining text contains an answer key or solution block
+        const tail = lines.slice(i + 1).join('\n').trim();
+        if (
+          tail.length > 8 &&
+          /(?:đáp\s*án|lời\s*giải|hướng\s*dẫn|\b\d{1,3}\s*[\.\:\-\)]\s*[A-D]\b)/i.test(tail)
+        ) {
+          splitLineIdx = i + 1;
+          break;
+        }
+      }
+    }
+  }
+
+  if (splitLineIdx === -1) {
+    return { examBodyText: normalizedText, answerKeyText: '' };
+  }
+
+  return {
+    examBodyText: lines.slice(0, splitLineIdx).join('\n').trim(),
+    answerKeyText: lines.slice(splitLineIdx).join('\n').trim(),
+  };
+}
+
+/**
+ * Extracts a complete, ordered catalog of every real source question in an uploaded exam document.
+ * Handles:
+ * - Trailing Answer Key / Solution separation (prevents double-counting / phantom extra questions)
+ * - Continuous numbering (V-ACT 1..120, THPTQG English 1..40, Practice Quiz 1..50)
+ * - Per-section numbering resets (THPTQG Toán/Lý/Hóa/Sinh: Phần I Câu 1..12, Phần II Câu 1..4, Phần III Câu 1..6)
+ * - Overleaf LaTeX `\begin{ex}...\end{ex}` blocks
+ * - Strict stimulus range expiry (e.g. "Câu 26 đến 30" expires cleanly before Câu 31)
+ */
+export function extractSourceQuestionCatalog(rawText: string): SourceQuestionCatalog {
+  const normalized = (rawText || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) {
+    return {
+      examBodyText: '',
+      answerKeyText: '',
+      slots: [],
+      expectedCount: 0,
+      isOverleafLatex: false,
+    };
+  }
+
+  const { examBodyText, answerKeyText } = splitExamBodyAndAnswerKey(normalized);
+
+  // Special case 1: Overleaf LaTeX ex_test files (`\begin{ex}...\end{ex}`)
+  const overleafBlocks = examBodyText.match(/\\begin\{ex\}[\s\S]*?\\end\{ex\}/g);
+  if (overleafBlocks && overleafBlocks.length >= 2) {
+    const slots: SourceQuestionSlot[] = overleafBlocks.map((block, idx) => ({
+      slotIndex: idx + 1,
+      displayNumber: idx + 1,
+      sectionHeader: '',
+      stimulusBlock: '',
+      stimulusEndNum: null,
+      rawText: block.trim(),
+    }));
+    return {
+      examBodyText,
+      answerKeyText,
+      slots,
+      expectedCount: slots.length,
+      isOverleafLatex: true,
+    };
+  }
+
+  const lines = examBodyText.split('\n');
+
+  // Check if the document uses explicit "Câu N" / "Question N" headers; only enable bare "1." matching if not
+  let explicitHeaderCount = 0;
+  for (const line of lines) {
+    if (matchQuestionLineNumber(line, false) !== null) {
+      explicitHeaderCount++;
+    }
+  }
+  const allowBareNumbers = explicitHeaderCount < 2;
+
+  interface ParsedBlock {
+    kind: 'section' | 'stimulus' | 'question' | 'other';
+    content: string;
+    questionNum?: number;
+  }
+
+  const blocks: ParsedBlock[] = [];
+  let currentKind: ParsedBlock['kind'] = 'other';
+  let currentLines: string[] = [];
+  let currentQNum: number | undefined;
+
+  const flushBlock = () => {
+    const joined = currentLines.join('\n').trim();
+    if (joined) {
+      blocks.push({ kind: currentKind, content: joined, questionNum: currentQNum });
+    }
+    currentLines = [];
+    currentQNum = undefined;
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (SECTION_HEADER_RE.test(trimmed)) {
+      flushBlock();
+      currentKind = 'section';
+      currentLines.push(line);
+      continue;
+    }
+
+    if (QUESTION_RANGE_HEADER_RE.test(trimmed) || STIMULUS_START_RE.test(trimmed)) {
+      flushBlock();
+      currentKind = 'stimulus';
+      currentLines.push(line);
+      continue;
+    }
+
+    const qNum = matchQuestionLineNumber(line, allowBareNumbers);
+    if (qNum !== null) {
+      flushBlock();
+      currentKind = 'question';
+      currentQNum = qNum;
+      currentLines.push(line);
+      continue;
+    }
+
+    currentLines.push(line);
+  }
+  flushBlock();
+
+  const slots: SourceQuestionSlot[] = [];
+  let currentSection = '';
+  let currentStimulus = '';
+  let currentStimulusEndNum: number | null = null;
+  let questionsConsumedUnderUnboundedStimulus = 0;
+
+  for (const block of blocks) {
+    if (block.kind === 'section') {
+      currentSection = block.content;
+      currentStimulus = '';
+      currentStimulusEndNum = null;
+      questionsConsumedUnderUnboundedStimulus = 0;
+      continue;
+    }
+
+    if (block.kind === 'stimulus') {
+      currentStimulus = block.content;
+      const declared = extractDeclaredPassageRange(block.content.split('\n').slice(0, 3).join(' '));
+      currentStimulusEndNum = declared ? declared.endNum : null;
+      questionsConsumedUnderUnboundedStimulus = 0;
+      continue;
+    }
+
+    if (block.kind === 'question') {
+      const qNum = block.questionNum ?? slots.length + 1;
+
+      // CRITICAL: Expire shared stimulus as soon as question number exceeds declared end (e.g. Q31 > 30)!
+      if (currentStimulus && currentStimulusEndNum !== null && qNum > currentStimulusEndNum) {
+        currentStimulus = '';
+        currentStimulusEndNum = null;
+        questionsConsumedUnderUnboundedStimulus = 0;
+      }
+
+      slots.push({
+        slotIndex: slots.length + 1,
+        displayNumber: qNum,
+        sectionHeader: currentSection,
+        stimulusBlock: currentStimulus,
+        stimulusEndNum: currentStimulusEndNum,
+        rawText: block.content,
+      });
+
+      if (currentStimulus && currentStimulusEndNum === null) {
+        questionsConsumedUnderUnboundedStimulus++;
+        // An unbounded stimulus without an explicit range should not blindly carry forever
+        if (questionsConsumedUnderUnboundedStimulus >= 10) {
+          currentStimulus = '';
+        }
+      }
+    }
+  }
+
+  return {
+    examBodyText,
+    answerKeyText,
+    slots,
+    expectedCount: slots.length,
+    isOverleafLatex: false,
+  };
+}
+
+/**
+ * Counts real exam questions in source text (properly ignores trailing Answer Key sections,
+ * range headers like "từ câu 26 đến 30", and handles multi-part numbering resets in THPTQG exams).
  */
 export function countSourceQuestions(rawText: string): number {
   if (!rawText) return 0;
+  const catalog = extractSourceQuestionCatalog(rawText);
+  if (catalog.expectedCount > 0) return catalog.expectedCount;
+
+  // Ultimate fallback for unconventional formats
   const numbers = new Set<string>();
   const regex = /(?:^|\n)\s*(?:câu|question|bài)\s*(\d{1,3})\s*[\.\:\)\-]/gi;
   let match: RegExpExecArray | null;
@@ -111,138 +409,349 @@ export function countSourceQuestions(rawText: string): number {
   return numbers.size;
 }
 
-const QUESTION_START_RE = /^\s*(?:câu|question|bài)\s+\d{1,3}\s*[\.\:\)\-]/i;
-const SECTION_HEADER_RE = /^\s*(?:phần\s+(?:i|ii|iii|iv|v|\d+)|part\s+\d+|chủ\s+đề\s+\d+|lĩnh\s+vực\s+\d+)/i;
-const STIMULUS_START_RE =
-  /^\s*(?:dựa\s+vào\s+(?:thông\s+tin|đoạn|bảng|biểu\s+đồ|dữ\s+liệu)|đọc\s+(?:đoạn|văn\s+bản|bài\s+thơ|thông\s+tin)|read\s+the\s+following|use\s+the\s+following|mark\s+the\s+letter|questions?\s+\d+\s*(?:-|–|to|đến)\s*\d+)/i;
-
 /**
- * Splits a very long exam document into clean chunks at question boundaries so AI never truncates
- * questions on 40-120 question exams, while propagating active section/passage context into each chunk.
+ * Splits an exam document into clean chunks at exact question boundaries so AI never truncates,
+ * drops, or duplicates questions on 15-120 question exams.
+ *
+ * Key guarantees:
+ * 1. Trailing Answer Key / Solution sections are excluded from chunked exam body (never parsed as extra questions).
+ * 2. Each question is annotated with `<<<SLOT_k>>>` so AI returns 1:1 exact slot mappings.
+ * 3. Shared stimuli are carried into a new chunk ONLY while the next question is still within the stimulus's
+ *    declared range (e.g. Q26-30 stimulus is NEVER injected above Q31!).
  */
 export function splitLongExamIntoChunks(
   rawText: string,
-  maxCharsPerChunk = 10000
+  maxCharsPerChunk = 7500,
+  maxQuestionsPerChunk = 12
 ): ExamTextChunk[] {
-  const normalized = (rawText || '').replace(/\r\n/g, '\n').trim();
-  if (!normalized || normalized.length <= maxCharsPerChunk) {
+  const catalog = extractSourceQuestionCatalog(rawText);
+  const body = catalog.examBodyText;
+
+  if (!body) {
     return [
       {
-        text: normalized,
+        text: '',
         activeStimulus: '',
         chunkIndex: 0,
         totalChunks: 1,
+        slotIndices: [],
+        slotLabels: [],
       },
     ];
   }
 
-  const lines = normalized.split('\n');
-  // Group lines into atomic blocks: section header, stimulus/passage block, or single question block
-  interface TextBlock {
-    kind: 'section' | 'stimulus' | 'question' | 'other';
-    content: string;
-  }
-
-  const blocks: TextBlock[] = [];
-  let currentKind: TextBlock['kind'] = 'other';
-  let currentLines: string[] = [];
-
-  const flushBlock = () => {
-    const joined = currentLines.join('\n').trim();
-    if (joined) {
-      blocks.push({ kind: currentKind, content: joined });
-    }
-    currentLines = [];
-  };
-
-  for (const line of lines) {
-    if (SECTION_HEADER_RE.test(line)) {
-      flushBlock();
-      currentKind = 'section';
-      currentLines.push(line);
-    } else if (STIMULUS_START_RE.test(line)) {
-      flushBlock();
-      currentKind = 'stimulus';
-      currentLines.push(line);
-    } else if (QUESTION_START_RE.test(line)) {
-      flushBlock();
-      currentKind = 'question';
-      currentLines.push(line);
-    } else {
-      currentLines.push(line);
-    }
-  }
-  flushBlock();
-
-  if (blocks.length <= 1) {
+  // If no structured slots were detected, return clean single chunk
+  if (catalog.slots.length === 0) {
     return [
       {
-        text: normalized,
+        text: body,
         activeStimulus: '',
         chunkIndex: 0,
         totalChunks: 1,
+        slotIndices: [],
+        slotLabels: [],
       },
     ];
   }
 
-  const rawChunks: Array<{ text: string; activeStimulus: string }> = [];
-  let currentSection = '';
-  let currentStimulus = '';
-  let buffer: string[] = [];
-  let bufferLen = 0;
-  let chunkQuestions = 0;
+  // If short enough to fit comfortably in one chunk, still annotate slots cleanly for 1:1 reconciliation!
+  const needsMultipleChunks =
+    body.length > maxCharsPerChunk || catalog.slots.length > maxQuestionsPerChunk;
 
-  const finalizeChunk = () => {
-    const joined = buffer.join('\n\n').trim();
-    if (joined) {
-      rawChunks.push({ text: joined, activeStimulus: currentStimulus });
+  const rawChunks: Array<{
+    parts: string[];
+    activeStimulus: string;
+    slotIndices: number[];
+    slotLabels: string[];
+  }> = [];
+
+  let currentParts: string[] = [];
+  let currentLen = 0;
+  let currentSlotIndices: number[] = [];
+  let currentSlotLabels: string[] = [];
+  let lastEmittedSection = '';
+  let lastEmittedStimulus = '';
+  let chunkActiveStimulus = '';
+
+  const flushChunk = () => {
+    if (currentParts.length > 0 && currentSlotIndices.length > 0) {
+      rawChunks.push({
+        parts: currentParts,
+        activeStimulus: chunkActiveStimulus,
+        slotIndices: currentSlotIndices,
+        slotLabels: currentSlotLabels,
+      });
     }
-    buffer = [];
-    bufferLen = 0;
-    chunkQuestions = 0;
+    currentParts = [];
+    currentLen = 0;
+    currentSlotIndices = [];
+    currentSlotLabels = [];
+    lastEmittedSection = '';
+    lastEmittedStimulus = '';
+    chunkActiveStimulus = '';
   };
 
-  for (const block of blocks) {
-    if (block.kind === 'section') {
-      currentSection = block.content;
-      currentStimulus = '';
-    } else if (block.kind === 'stimulus') {
-      currentStimulus = block.content;
-    }
+  for (const slot of catalog.slots) {
+    const annotatedQuestion = `<<<SLOT_${slot.slotIndex}>>>\n${slot.rawText}`;
+    const sectionCost =
+      slot.sectionHeader && slot.sectionHeader !== lastEmittedSection
+        ? slot.sectionHeader.length + 2
+        : 0;
+    const stimulusCost =
+      slot.stimulusBlock && slot.stimulusBlock !== lastEmittedStimulus
+        ? slot.stimulusBlock.length + 2
+        : 0;
+    const addedCost = sectionCost + stimulusCost + annotatedQuestion.length + 2;
 
     const willOverflow =
-      buffer.length > 0 &&
-      chunkQuestions > 0 &&
-      (bufferLen + block.content.length > maxCharsPerChunk || chunkQuestions >= 18);
+      needsMultipleChunks &&
+      currentSlotIndices.length > 0 &&
+      (currentLen + addedCost > maxCharsPerChunk ||
+        currentSlotIndices.length >= maxQuestionsPerChunk);
 
     if (willOverflow) {
-      finalizeChunk();
-      // Carry active section & stimulus context to the new chunk if next block is a question
-      if (block.kind === 'question') {
-        if (currentSection) {
-          buffer.push(currentSection);
-          bufferLen += currentSection.length;
-        }
-        if (currentStimulus) {
-          buffer.push(currentStimulus);
-          bufferLen += currentStimulus.length;
-        }
-      }
+      flushChunk();
     }
 
-    buffer.push(block.content);
-    bufferLen += block.content.length;
-    if (block.kind === 'question') {
-      chunkQuestions++;
+    if (slot.sectionHeader && slot.sectionHeader !== lastEmittedSection) {
+      currentParts.push(slot.sectionHeader);
+      currentLen += slot.sectionHeader.length + 2;
+      lastEmittedSection = slot.sectionHeader;
     }
+
+    // Carry ONLY the active, non-expired stimulus for this slot!
+    if (slot.stimulusBlock && slot.stimulusBlock !== lastEmittedStimulus) {
+      currentParts.push(slot.stimulusBlock);
+      currentLen += slot.stimulusBlock.length + 2;
+      lastEmittedStimulus = slot.stimulusBlock;
+      chunkActiveStimulus = slot.stimulusBlock;
+    } else if (!slot.stimulusBlock && lastEmittedStimulus) {
+      // Explicit clean boundary marker so AI knows previous stimulus has ENDED for this standalone question!
+      currentParts.push('--- [HẾT NỘI DUNG DÙNG CHUNG — CÂU HỎI ĐỘC LẬP] ---');
+      currentLen += 52;
+      lastEmittedStimulus = '';
+    }
+
+    currentParts.push(annotatedQuestion);
+    currentLen += annotatedQuestion.length + 2;
+    currentSlotIndices.push(slot.slotIndex);
+    currentSlotLabels.push(`Câu ${slot.displayNumber}`);
   }
-  finalizeChunk();
+
+  flushChunk();
+
+  if (rawChunks.length === 0) {
+    return [
+      {
+        text: body,
+        activeStimulus: '',
+        chunkIndex: 0,
+        totalChunks: 1,
+        slotIndices: [],
+        slotLabels: [],
+      },
+    ];
+  }
 
   return rawChunks.map((chunk, idx) => ({
-    ...chunk,
+    text: chunk.parts.join('\n\n').trim(),
+    activeStimulus: chunk.activeStimulus,
     chunkIndex: idx,
     totalChunks: rawChunks.length,
+    slotIndices: chunk.slotIndices,
+    slotLabels: chunk.slotLabels,
   }));
+}
+
+/**
+ * Strips any internal `<<<SLOT_k>>>` annotation markers accidentally echoed by the LLM.
+ */
+export function stripSlotMarkers(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  return text
+    .replace(/<<<\s*SLOT_\d+\s*>>>\s*/gi, '')
+    .replace(/---\s*\[HẾT NỘI DUNG DÙNG CHUNG[^\]]*\]\s*---\s*/gi, '')
+    .trim();
+}
+
+function questionCompletenessScore(q: Record<string, any>): number {
+  let score = 0;
+  if (typeof q?.prompt === 'string') score += Math.min(q.prompt.trim().length, 400);
+  if (Array.isArray(q?.options)) score += q.options.length * 40;
+  if (Array.isArray(q?.subQuestions)) score += q.subQuestions.length * 40;
+  if (typeof q?.explanation === 'string') score += Math.min(q.explanation.trim().length, 150);
+  if (typeof q?.passageContent === 'string' && q.passageContent.trim()) score += 80;
+  return score;
+}
+
+/**
+ * Reconciles AI-extracted question objects 1:1 against the cataloged source slots:
+ * - Aligns each question to its exact sourceSlot (with sequential fallback when sourceSlot is omitted)
+ * - Deduplicates repeated slots (keeping the richer parsed version)
+ * - Removes hallucinated extra questions beyond the catalog's real source slots
+ * - Strips internal slot markers from text fields
+ * - Returns exact `missingSlots` so the server can run an automatic targeted recovery pass
+ */
+export function reconcileParsedQuestionsWithSource(
+  parsedQuestions: any[],
+  catalogSlots: SourceQuestionSlot[]
+): ReconcileResult {
+  const cleanedInput = (Array.isArray(parsedQuestions) ? parsedQuestions : [])
+    .filter((q) => q && typeof q === 'object' && typeof q.prompt === 'string' && q.prompt.trim().length > 0)
+    .map((q) => {
+      const copy = { ...q };
+      copy.prompt = stripSlotMarkers(copy.prompt);
+      if (typeof copy.passageContent === 'string') copy.passageContent = stripSlotMarkers(copy.passageContent);
+      if (typeof copy.passageInstruction === 'string') {
+        copy.passageInstruction = stripSlotMarkers(copy.passageInstruction);
+      }
+      if (typeof copy.explanation === 'string') copy.explanation = stripSlotMarkers(copy.explanation);
+      return copy;
+    });
+
+  // If no source slots were detected (e.g. image-only scan), just deduplicate by prompt signature
+  if (!Array.isArray(catalogSlots) || catalogSlots.length === 0) {
+    const seen = new Set<string>();
+    const deduped: any[] = [];
+    let duplicatesRemoved = 0;
+    for (const q of cleanedInput) {
+      const sig = String(q.prompt || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .slice(0, 140);
+      if (sig && seen.has(sig)) {
+        duplicatesRemoved++;
+        continue;
+      }
+      if (sig) seen.add(sig);
+      deduped.push(q);
+    }
+    return {
+      orderedQuestions: deduped,
+      missingSlots: [],
+      duplicatesRemoved,
+      extrasRemoved: 0,
+    };
+  }
+
+  const validSlotSet = new Set(catalogSlots.map((s) => s.slotIndex));
+  const bySlot = new Map<number, any>();
+  const unassigned: any[] = [];
+  let duplicatesRemoved = 0;
+  let extrasRemoved = 0;
+
+  // Pass 1: Place questions that carry a valid explicit `sourceSlot`
+  for (const q of cleanedInput) {
+    const rawSlot =
+      typeof q.sourceSlot === 'number'
+        ? q.sourceSlot
+        : typeof q.sourceSlot === 'string' && /^\d+$/.test(q.sourceSlot.trim())
+        ? parseInt(q.sourceSlot.trim(), 10)
+        : null;
+
+    if (rawSlot !== null) {
+      if (!validSlotSet.has(rawSlot)) {
+        // Out-of-range hallucinated question number
+        extrasRemoved++;
+        continue;
+      }
+      const existing = bySlot.get(rawSlot);
+      if (existing) {
+        duplicatesRemoved++;
+        if (questionCompletenessScore(q) > questionCompletenessScore(existing)) {
+          bySlot.set(rawSlot, q);
+        }
+      } else {
+        bySlot.set(rawSlot, q);
+      }
+    } else {
+      unassigned.push(q);
+    }
+  }
+
+  // Pass 2: Sequentially assign any untagged questions (deduplicating against already-placed prompts)
+  const placedPromptSigs = new Set<string>();
+  for (const placed of bySlot.values()) {
+    const sig = String(placed.prompt || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+      .slice(0, 140);
+    if (sig) placedPromptSigs.add(sig);
+  }
+
+  const remainingSlots = catalogSlots.filter((s) => !bySlot.has(s.slotIndex));
+  let remPtr = 0;
+  for (const q of unassigned) {
+    const sig = String(q.prompt || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+      .slice(0, 140);
+    if (sig && placedPromptSigs.has(sig)) {
+      duplicatesRemoved++;
+      continue;
+    }
+    if (remPtr < remainingSlots.length) {
+      const targetSlot = remainingSlots[remPtr++];
+      bySlot.set(targetSlot.slotIndex, { ...q, sourceSlot: targetSlot.slotIndex });
+      if (sig) placedPromptSigs.add(sig);
+    } else {
+      // Every real source slot is already filled -> this is an extra hallucinated question!
+      extrasRemoved++;
+    }
+  }
+
+  const orderedQuestions: any[] = [];
+  const missingSlots: SourceQuestionSlot[] = [];
+
+  for (const slot of catalogSlots) {
+    const matched = bySlot.get(slot.slotIndex);
+    if (matched) {
+      orderedQuestions.push({
+        ...matched,
+        sourceNumber: slot.displayNumber,
+        sourceSlot: slot.slotIndex,
+      });
+    } else {
+      missingSlots.push(slot);
+    }
+  }
+
+  return {
+    orderedQuestions,
+    missingSlots,
+    duplicatesRemoved,
+    extrasRemoved,
+  };
+}
+
+/**
+ * Builds a clean, laser-focused source text payload containing ONLY the exact missing slots
+ * (plus their non-expired active stimuli and section headers) for automatic AI recovery.
+ */
+export function buildRecoveryChunkText(missingSlots: SourceQuestionSlot[]): string {
+  const parts: string[] = [];
+  let lastSection = '';
+  let lastStimulus = '';
+
+  for (const slot of missingSlots) {
+    if (slot.sectionHeader && slot.sectionHeader !== lastSection) {
+      parts.push(slot.sectionHeader);
+      lastSection = slot.sectionHeader;
+    }
+    if (slot.stimulusBlock && slot.stimulusBlock !== lastStimulus) {
+      parts.push(slot.stimulusBlock);
+      lastStimulus = slot.stimulusBlock;
+    } else if (!slot.stimulusBlock && lastStimulus) {
+      parts.push('--- [HẾT NỘI DUNG DÙNG CHUNG — CÂU HỎI ĐỘC LẬP] ---');
+      lastStimulus = '';
+    }
+    parts.push(`<<<SLOT_${slot.slotIndex}>>>\n${slot.rawText}`);
+  }
+
+  return parts.join('\n\n').trim();
 }
 
 // --- Rich Exam HTML Renderer (Markdown Tables + Poetry Stanzas + Safe Tags) ---

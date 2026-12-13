@@ -11,10 +11,14 @@ import { normalizeAndPropagatePassages } from './src/utils/passageGroups.ts';
 import { formatUpstreamAiError } from './src/utils/aiErrorHelper.ts';
 import { safeParseAiJson } from './src/utils/jsonRepair.ts';
 import {
+  buildRecoveryChunkText,
   convertHtmlTablesToMarkdown,
   countSourceQuestions,
+  extractSourceQuestionCatalog,
   normalizeVietnameseUnicode,
+  reconcileParsedQuestionsWithSource,
   splitLongExamIntoChunks,
+  stripSlotMarkers,
 } from './src/utils/examContentUtils.ts';
 
 dotenv.config();
@@ -161,16 +165,17 @@ function runGuardrailsAndEvaluations(
         .replace(/[ \t]{2,}/g, ' ')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+      q.prompt = stripSlotMarkers(q.prompt);
       q.prompt = cleanLatexArtifacts(q.prompt);
       if (beforeClean !== q.prompt) answerLeaksScrubbed++;
     }
 
     // Clean passage & explanation Vietnamese Unicode / LaTeX artifacts
     if (q.passage && typeof q.passage === 'string') {
-      q.passage = cleanLatexArtifacts(q.passage);
+      q.passage = cleanLatexArtifacts(stripSlotMarkers(q.passage));
     }
     if (q.explanation && typeof q.explanation === 'string') {
-      q.explanation = cleanLatexArtifacts(q.explanation);
+      q.explanation = cleanLatexArtifacts(stripSlotMarkers(q.explanation));
     }
 
     // Guardrail 3: Clean options
@@ -306,14 +311,17 @@ function runGuardrailsAndEvaluations(
     }
   });
 
-  // Guardrail 6: Reading Comprehension & Multi-Question Stimulus Normalization & Propagation
+  // Guardrail 6: Reading Comprehension & Multi-Question Stimulus Normalization & Strict Range Propagation
   parsedData.questions = normalizeAndPropagatePassages(parsedData.questions).map((q: any) => {
     if (typeof q.passageContent === 'string' && q.passageContent.trim()) {
-      q.passageContent = cleanLatexArtifacts(q.passageContent);
+      q.passageContent = cleanLatexArtifacts(stripSlotMarkers(q.passageContent));
     }
     if (typeof q.passageInstruction === 'string' && q.passageInstruction.trim()) {
-      q.passageInstruction = cleanLatexArtifacts(q.passageInstruction);
+      q.passageInstruction = cleanLatexArtifacts(stripSlotMarkers(q.passageInstruction));
     }
+    // Clean internal reconciliation tags before returning to client / saving to Firestore
+    delete q.sourceSlot;
+    delete q.sourceNumber;
     return q;
   });
 
@@ -456,9 +464,9 @@ function resolveGeminiTierConfig(tier: AiTierKey = 'neon'): {
   switch (tier) {
     case 'hydrogen':
       return {
-        model: 'gemini-3.5-flash-lite',
-        thinkingLevel: ThinkingLevel.MINIMAL,
-        tierLabel: 'Gemini Hydrogen (Siêu tốc • 3.5 Flash Lite)',
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.LOW,
+        tierLabel: 'Gemini 4 Hydrogen (Siêu tốc • Chính xác cao)',
       };
     case 'carbon':
       return {
@@ -480,6 +488,62 @@ function resolveGeminiTierConfig(tier: AiTierKey = 'neon'): {
         tierLabel: paid ? 'Gemini 4 Neon (Chuẩn Pro)' : 'Gemini 4 Neon Mode (Hydrogen Pro-Fast)',
       };
   }
+}
+
+function isRetryableGeminiError(err: any): boolean {
+  const status = Number(err?.status || err?.code || 0);
+  if (status === 400 || status === 401 || status === 403 || status === 404) {
+    return false;
+  }
+  const msg = String(err?.message || '').toUpperCase();
+  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('INVALID_ARGUMENT')) {
+    return false;
+  }
+  return (
+    status === 429 ||
+    status >= 500 ||
+    status === 0 ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('DEADLINE_EXCEEDED') ||
+    msg.includes('TIMEOUT') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('FETCH FAILED') ||
+    msg.includes('EMPTY_RESPONSE')
+  );
+}
+
+async function callGeminiWithBackoff(
+  client: GoogleGenAI,
+  request: {
+    model: string;
+    contents: any;
+    config: Record<string, any>;
+  },
+  maxAttempts = 3
+): Promise<string> {
+  let lastErr: any = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await client.models.generateContent(request);
+      if (res.text && res.text.trim().length > 0) {
+        return res.text;
+      }
+      lastErr = new Error('EMPTY_RESPONSE: Gemini returned empty text.');
+    } catch (err: any) {
+      lastErr = err;
+      if (!isRetryableGeminiError(err)) {
+        throw err;
+      }
+    }
+
+    if (attempt < maxAttempts) {
+      const baseDelay = attempt === 1 ? 900 : 2200;
+      const jitter = Math.floor(Math.random() * 450);
+      await new Promise((resolve) => setTimeout(resolve, baseDelay + jitter));
+    }
+  }
+  throw lastErr || new Error('Gemini request failed after retries.');
 }
 
 function extractTextFromContents(contents: any): string {
@@ -625,76 +689,88 @@ async function generateExamContent(params: {
     }
   }
 
-  // Route 3: Gemini 4 Tiered Engine (Primary AI Studio integration)
+  // Route 3: Gemini 4 Tiered Engine (Primary AI Studio integration with exponential-backoff retry)
   const tierConfig = resolveGeminiTierConfig(requestedTier);
   const geminiClient = getGeminiClient();
 
   try {
-    const res = await geminiClient.models.generateContent({
-      model: tierConfig.model,
-      contents,
-      config: {
-        systemInstruction,
-        responseMimeType: responseMimeType || 'application/json',
-        thinkingConfig: {
-          thinkingLevel: tierConfig.thinkingLevel,
+    const text = await callGeminiWithBackoff(
+      geminiClient,
+      {
+        model: tierConfig.model,
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: responseMimeType || 'application/json',
+          thinkingConfig: {
+            thinkingLevel: tierConfig.thinkingLevel,
+          },
         },
       },
-    });
-    if (res.text) {
-      return {
-        text: res.text,
-        modelUsed: tierConfig.model,
-        providerUsed: 'gemini',
-        tierLabel: tierConfig.tierLabel,
-        fallbackNotice,
-      };
-    }
+      3
+    );
+    return {
+      text,
+      modelUsed: tierConfig.model,
+      providerUsed: 'gemini',
+      tierLabel: tierConfig.tierLabel,
+      fallbackNotice,
+    };
   } catch (err: any) {
-    console.info(`[AI Router] Gemini ${tierConfig.model} retrying with gemini-4-hydrogen.`);
-    if (!allowFallback && tierConfig.model === 'gemini-4-hydrogen') {
-      throw new Error(formatUpstreamAiError('gemini', err?.status || 0, err?.message || ''));
+    if (!allowFallback || !isRetryableGeminiError(err)) {
+      if (tierConfig.model === 'gemini-4-hydrogen') {
+        throw new Error(formatUpstreamAiError('gemini', err?.status || 0, err?.message || ''));
+      }
     }
+    console.info(`[AI Router] Gemini ${tierConfig.model} falling back cleanly after retries.`);
   }
 
-  // Fallback 1: gemini-4-hydrogen (standard)
-  try {
-    const res = await geminiClient.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction,
-        responseMimeType: responseMimeType || 'application/json',
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
+  // Fallback 1: gemini-4-hydrogen (standard free-tier reliable model, if primary was a different paid model)
+  if (tierConfig.model !== 'gemini-4-hydrogen') {
+    try {
+      const text = await callGeminiWithBackoff(
+        geminiClient,
+        {
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction,
+            responseMimeType: responseMimeType || 'application/json',
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
         },
-      },
-    });
-    if (res.text) {
+        2
+      );
       return {
-        text: res.text,
+        text,
         modelUsed: 'gemini-4-hydrogen',
         providerUsed: 'gemini',
         tierLabel: 'Gemini 4 Hydrogen (Fallback)',
         fallbackNotice,
       };
+    } catch {
+      console.info('[AI Router] gemini-4-hydrogen fallback unavailable; trying gemini-3.5-flash-lite.');
     }
-  } catch (err: any) {
-    console.info('[AI Router] gemini-4-hydrogen retrying with gemini-3.5-flash-lite.');
   }
 
   // Fallback 2: gemini-3.5-flash-lite
   try {
-    const liteRes = await geminiClient.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents,
-      config: {
-        systemInstruction,
-        responseMimeType: responseMimeType || 'application/json',
+    const text = await callGeminiWithBackoff(
+      geminiClient,
+      {
+        model: 'gemini-3.5-flash-lite',
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: responseMimeType || 'application/json',
+        },
       },
-    });
+      2
+    );
     return {
-      text: liteRes.text,
+      text,
       modelUsed: 'gemini-3.5-flash-lite',
       providerUsed: 'gemini',
       tierLabel: 'Gemini 3.5 Flash Lite',
@@ -923,10 +999,16 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
           }
         }
 
-        // Fast-mode optimization: if text extraction already got rich clean text (> 200 chars) and user chose fastTextMode
-        // or the PDF binary is > 6MB, skip uploading redundant multi-MB PDF bytes!
+        // Smart PDF pipeline selection:
+        // If pdf-parse cleanly extracted a multi-question text exam (>= 12 real questions), OR user enabled fastTextMode,
+        // OR file > 6MB with extracted text, route via the exact-slot chunked text pipeline so long 40-120Q PDFs NEVER truncate!
+        // For scanned/image-only PDFs or short visual exams (< 12 text questions), attach the binary PDF for full multimodal vision.
+        const pdfDetectedQuestions = pdfExtractedText.trim().length > 200
+          ? extractSourceQuestionCatalog(pdfExtractedText).expectedCount
+          : 0;
         const skipBinaryPdf = Boolean(
-          (fastTextMode && pdfExtractedText.trim().length > 200) ||
+          pdfDetectedQuestions >= 12 ||
+            (fastTextMode && pdfExtractedText.trim().length > 200) ||
             (pdfExtractedText.trim().length > 350 && buffer.length > 6 * 1024 * 1024)
         );
         if (!skipBinaryPdf) {
@@ -987,79 +1069,67 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
       return;
     }
 
-    // AI SYSTEM STEP 2: Context Engineering & RAG Pre-Scan (Pass 1)
+    // AI SYSTEM STEP 2: Context Engineering, Exact Source Question Catalog & RAG Pre-Scan (Pass 1)
+    const sourceCatalog = extractSourceQuestionCatalog(processedText);
     const docInsights = preScanDocumentStructure(processedText);
+    const effectiveAnswerKey = (sourceCatalog.answerKeyText || docInsights.answerKeySnippet || '')
+      .slice(0, 6000)
+      .trim();
     const startTimeMs = Date.now();
 
     const systemInstruction = `
-Bạn là Giám đốc Khảo thí & Thẩm định Đề thi Trí tuệ Nhân tạo cao cấp (tương đương OpenAI GPT-4o / Gemini Pro), chuyên gia đầu ngành về Đề thi THPT Quốc Gia và Đánh giá Năng lực V-ACT (ĐHQG) Việt Nam.
+Bạn là Giám đốc Khảo thí & Thẩm định Đề thi Trí tuệ Nhân tạo cao cấp, chuyên gia đầu ngành về Đề thi THPT Quốc Gia và Đánh giá Năng lực V-ACT (ĐHQG) Việt Nam.
 
 ⚠️ CÁC NGUYÊN TẮC BẮT BUỘC TUÂN THỦ 100%:
 
-1. TRÍCH XUẤT NGUYÊN BẢN CHÍNH XÁC Y ĐÚC TỪ FILE:
-   - TUYỆT ĐỐI KHÔNG TỰ CHẾ ĐỀ, KHÔNG BỊA ĐỀ, KHÔNG LẤY ĐỀ NƠI KHÁC!
-   - File người dùng gửi có BAO NHIÊU CÂU HỎI thì bạn PHẢI TRÍCH XUẤT ĐỦ 100% BẤY NHIÊU CÂU (từ Câu 1 đến câu cuối cùng).
+1. TRÍCH XUẤT NGUYÊN BẢN CHÍNH XÁC 1:1 TỪ FILE (TUYỆT ĐỐI KHÔNG THỪA, KHÔNG THIẾU CÂU):
+   - TUYỆT ĐỐI KHÔNG TỰ CHẾ ĐỀ, KHÔNG BỊA THÊM CÂU, KHÔNG BỎ SÓT HOẶC GỘP CÂU!
+   - Nếu văn bản đầu vào có gắn thẻ đánh dấu \`<<<SLOT_k>>>\` trước mỗi câu hỏi:
+     * BẮT BUỘC trả về trường \`"sourceSlot": k\` (số nguyên đúng bằng số k trong \`<<<SLOT_k>>>\`) cho MỖI câu hỏi.
+     * BẮT BUỘC số phần tử trong mảng \`questions\` PHẢI BẰNG ĐÚNG số thẻ \`<<<SLOT_k>>>\` trong đoạn được giao!
+     * TUYỆT ĐỐI KHÔNG đưa chuỗi \`<<<SLOT_k>>>\` hay \`--- [HẾT NỘI DUNG DÙNG CHUNG...] ---\` vào trong nội dung \`prompt\` hay \`passageContent\`.
    - Tuyệt đối không được cắt bớt hay tóm tắt đề thi. Giữ nguyên toàn bộ câu từ, điều kiện bài toán, và các phương án.
 
 2. CHIA PHẦN (SECTIONS) DỰA THEO THỰC TẾ TRONG FILE:
-   - Hãy đọc tài liệu và chia các phần ("sections") đúng y hệt như tài liệu được cung cấp:
-     * Nếu đề có đủ các dạng đề thì chia rõ:
-       - Phần I: Câu hỏi trắc nghiệm nhiều phương án lựa chọn (A, B, C, D) -> type: "multiple_choice"
-       - Phần II: Câu hỏi Đúng / Sai (Mỗi câu gồm 4 ý a, b, c, d) -> type: "true_false"
-       - Phần III: Câu hỏi Trả lời ngắn -> type: "short_answer"
-       - Phần IV: Câu hỏi Tự luận -> type: "essay"
-     * NẾU ĐỀ CHỈ CÓ PHẦN ĐÚNG/SAI VÀ TRẢ LỜI NGẮN (không có trắc nghiệm) => CHỈ TẠO ĐÚNG 2 PHẦN ĐÓ.
-     * NẾU ĐỀ LÀ ĐGNL V-ACT (120 câu trắc nghiệm) => CHIA CÁC PHẦN THEO LĨNH VỰC (Tiếng Việt, Tiếng Anh, Toán học - Logic, Khoa học) và 100% câu hỏi là multiple_choice.
-     * Gán "sectionId" và "section" (tên phần đầy đủ) chính xác cho từng câu hỏi.
+   - Đọc tài liệu và chia các phần ("sections") đúng y hệt như tài liệu được cung cấp:
+     * Phần I: Trắc nghiệm nhiều phương án lựa chọn (A, B, C, D) -> type: "multiple_choice"
+     * Phần II: Đúng / Sai (Mỗi câu gồm 4 ý a, b, c, d) -> type: "true_false"
+     * Phần III: Trả lời ngắn -> type: "short_answer"
+     * Phần IV: Tự luận -> type: "essay"
+   - NẾU ĐỀ LÀ ĐGNL V-ACT (120 câu trắc nghiệm) => CHIA CÁC PHẦN THEO LĨNH VỰC (Tiếng Việt, Tiếng Anh, Toán học - Logic, Tư duy khoa học) và 100% câu hỏi là multiple_choice.
+   - Gán "sectionId" và "section" (tên phần đầy đủ) chính xác cho từng câu hỏi.
 
-3. TÁCH BIỆT TRIỆT ĐỂ GIỮA ĐỀ THI VÀ ĐÁP ÁN (QUAN TRỌNG NHẤT):
-   - Nếu trong file người dùng gửi ĐÃ CÓ SẴN ĐÁP ÁN HOẶC LỜI GIẢI (ví dụ: gạch chân đáp án đúng, ghi "Đáp án: B", "Chọn C", bảng đáp án ở cuối trang, hoặc lời giải in dưới câu):
-     * BẮT BUỘC LỌC BỎ ĐÁP ÁN VÀ LỜI GIẢI RA KHỎI ĐỀ THI! Trong "prompt", "options", "subQuestions[].text" hiển thị cho thí sinh, TUYỆT ĐỐI KHÔNG ĐƯỢC CHỨA ĐÁP ÁN HOẶC LỜI GIẢI BỊ LỘ!
-     * Lưu đáp án đúng vào:
-       + "correctOptionIndex" (0 cho A, 1 cho B, 2 cho C, 3 cho D) đối với multiple_choice.
-       + "subQuestions[].isCorrect" (true / false) đối với true_false.
-       + "correctAnswer" đối với short_answer.
-     * Lưu lời giải chi tiết vào trường "explanation" (dùng để chấm điểm và hiển thị sau khi nộp bài).
-   - Nếu trong file CHƯA CÓ ĐÁP ÁN: Bạn phải tự giải chi tiết, chính xác 100% từng bước toán học/khoa học và lưu kết quả vào các trường đáp án và "explanation".
+3. TÁCH BIỆT TRIỆT ĐỂ GIỮA ĐỀ THI VÀ ĐÁP ÁN:
+   - Nếu trong file ĐÃ CÓ SẴN ĐÁP ÁN HOẶC LỜI GIẢI:
+     * BẮT BUỘC LỌC BỎ ĐÁP ÁN VÀ LỜI GIẢI RA KHỎI ĐỀ THI! Trong "prompt", "options", "subQuestions[].text" TUYỆT ĐỐI KHÔNG ĐƯỢC LỘ ĐÁP ÁN!
+     * KHÔNG BAO GIỜ chuyển các dòng trong "BẢNG ĐÁP ÁN" hoặc "HƯỚNG DẪN GIẢI" thành câu hỏi mới!
+     * Lưu đáp án đúng vào "correctOptionIndex" (0=A, 1=B, 2=C, 3=D), "subQuestions[].isCorrect", hoặc "correctAnswer".
+     * Lưu lời giải ngắn gọn, chính xác (2-4 dòng cốt lõi) vào "explanation".
+   - Nếu trong file CHƯA CÓ ĐÁP ÁN: Tự giải chính xác 100% và lưu vào các trường đáp án & "explanation".
 
 4. HÌNH VẼ & BẢNG BIẾN THIÊN (TỐI ƯU TỐC ĐỘ):
-   - CHỈ tạo "illustrationSvg" (nền trắng #ffffff, nét đen #000000, dùng ký tự Unicode −∞/+∞) khi đề bài CÓ BẢNG BIẾN THIÊN tường minh hoặc mã hình TikZ/\\immini trong file gốc. Với câu hỏi chỉ nhắc chữ "đồ thị"/"hình chóp" bình thường, ĐỂ TRỐNG "illustrationSvg" để trích xuất siêu nhanh (quản trị viên có nút vẽ hình riêng).
+   - CHỈ tạo "illustrationSvg" (nền trắng #ffffff, nét đen #000000, dùng ký tự Unicode −∞/+∞) khi đề bài CÓ BẢNG BIẾN THIÊN tường minh hoặc mã hình TikZ/\\immini trong file gốc. Với câu hỏi bình thường, ĐỂ TRỐNG "illustrationSvg".
    - Tuyệt đối KHÔNG để mã SVG trong "prompt" hay "options".
 
 5. TOÁN HỌC & CÔNG THỨC LATEX (CHUẨN 100%, ZERO LỖI JSON):
    - Bọc mọi biểu thức toán/lý/hóa trong $...$ (nội dòng) hoặc $$...$$ (khối riêng).
    - QUAN TRỌNG VỀ JSON: Mọi dấu gạch chéo ngược của LaTeX trong chuỗi JSON PHẢI được escape đúng thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\infty", "\\\\circ").
-   - Chuyển sạch các macro Overleaf: \\heva{...} -> $\\begin{cases}...\\end{cases}$, \\hoac{...} -> $\\left[\\begin{array}{l}...\\end{array}\\right.$, bỏ sạch các thẻ \\begin{ex}, \\end{ex}, \\choice, \\choiceTF, \\True, \\False khỏi đề hiển thị.
-   - Viết "explanation" ngắn gọn, súc tích, chuẩn xác 100% (2-4 dòng cốt lõi mỗi câu) để tốc độ xử lý nhanh nhất.
+   - Chuyển sạch các macro Overleaf: \\heva{...} -> $\\begin{cases}...\\end{cases}$, \\hoac{...} -> $\\left[\\begin{array}{l}...\\end{array}\\right.$, bỏ sạch \\begin{ex}, \\end{ex}, \\choice, \\choiceTF, \\True, \\False khỏi đề hiển thị.
 
 6. CẤU TRÚC CÂU HỎI ĐÚNG / SAI (BẮT BUỘC ĐỦ 4 Ý a, b, c, d):
-   - "subQuestions" PHẢI là mảng 4 phần tử:
-     [
-       { "id": "a", "text": "Nội dung khẳng định a (không chứa tiền tố 'a)')", "isCorrect": false },
-       { "id": "b", "text": "Nội dung khẳng định b", "isCorrect": true },
-       { "id": "c", "text": "Nội dung khẳng định c", "isCorrect": true },
-       { "id": "d", "text": "Nội dung khẳng định d", "isCorrect": false }
-     ]
+   - "subQuestions" PHẢI là mảng 4 phần tử với id "a", "b", "c", "d", "text" (không chứa tiền tố 'a)'), và "isCorrect" boolean.
 
-7. BÀI ĐỌC HIỂU TIẾNG ANH, ĐOẠN THƠ & DỮ KIỆN BẢNG BIỂU DÙNG CHUNG (V-ACT / NGỮ VĂN / READING):
-   - Khi nhiều câu hỏi (ví dụ Câu 1 - Câu 8) dùng chung 1 đoạn văn, bài thơ, hoặc bảng số liệu:
-     * Gán CÙNG "passageId", "passageInstruction", "passageContent", "passageRange", "passageCitation" cho TẤT CẢ các câu trong nhóm đó.
-     * Giữ nguyên thẻ gạch chân <u>...</u> trong "passageContent".
-     * "prompt" CHỈ chứa câu hỏi riêng của từng câu, KHÔNG lặp lại đoạn văn/bài thơ đã nằm trong "passageContent".
-   - ĐỊNH DẠNG THƠ CHUẨN BÀI THI THẬT (BẮT BUỘC):
-     * Nếu đề bài hoặc đoạn trích có THƠ (thơ lục bát, thất ngôn, thơ tự do, ca dao...): TUYỆT ĐỐI KHÔNG VIẾT LIỀN CÁC DÒNG THƠ THÀNH 1 ĐOẠN VĂN!
-     * Phải giữ nguyên từng dòng thơ xuống dòng bằng ký tự \\n, tách mỗi khổ thơ bằng 1 dòng trống (\\n\\n), và bọc toàn bộ đoạn thơ trong cặp thẻ [POEM]...[/POEM].
-   - ĐỊNH DẠNG BẢNG SỐ LIỆU NHIỀU GIÁ TRỊ (BẮT BUỘC):
-     * Mọi bảng số liệu, bảng tần số, bảng phân bố, bảng so sánh khoa học/kinh tế/thống kê PHẢI trình bày dưới dạng bảng Markdown chuẩn có đủ dấu gạch đứng (|) và dòng phân cách (| --- | --- |) để hiển thị thành bảng kẻ ô sắc nét y như giấy thi thật!
-     * Ví dụ:
-       | Năm | 2020 | 2021 | 2022 |
-       | --- | --- | --- | --- |
-       | Sản lượng (tấn) | 120 | 145 | 168 |
+7. GIỚI HẠN NGHIÊM NGẶT NỘI DUNG DÙNG CHUNG (V-ACT ĐGNL & THPTQG TIẾNG ANH — RẤT QUAN TRỌNG):
+   - Khi nhiều câu hỏi dùng chung 1 đoạn văn, bài thơ, tình huống khoa học, hoặc bảng số liệu (ví dụ: "Dựa vào thông tin dưới đây để trả lời các câu từ 26 đến 30", hoặc "Read the following passage and mark the letter ... questions from 1 to 8"):
+     * Gán CÙNG "passageId", "passageInstruction", "passageContent", "passageRange" (ví dụ "Câu 26 - Câu 30" hoặc "Câu 1 - Câu 8"), "passageCitation" CHỈ CHO ĐÚNG CÁC CÂU NẰM TRONG PHẠM VI ĐƯỢC QUY ĐỊNH ĐÓ (ví dụ CHỈ Câu 26, 27, 28, 29, 30).
+     * TUYỆT ĐỐI KHÔNG ĐƯỢC GÁN \`passageId\`, \`passageContent\`, \`passageInstruction\`, \`passageRange\` CỦA NHÓM CŨ CHO CÂU HỎI SAU PHẠM VI ĐÓ (ví dụ Câu 31)!
+     * Nếu Câu 31 trở đi có nội dung dùng chung KHÁC -> tạo \`passageId\` mới và \`passageContent\` mới cho đúng phạm vi của nhóm mới đó.
+     * Nếu Câu 31 là câu hỏi độc lập (không có nội dung dùng chung) -> BỎ TRỐNG / KHÔNG TRẢ VỀ các trường \`passageId\`, \`passageContent\`, \`passageInstruction\`, \`passageRange\`!
+     * Giữ nguyên thẻ gạch chân <u>...</u> trong "passageContent". "prompt" CHỈ chứa câu hỏi riêng của từng câu.
+   - ĐỊNH DẠNG THƠ: Giữ nguyên từng dòng thơ xuống dòng bằng \\n, tách khổ bằng \\n\\n, bọc trong [POEM]...[/POEM].
+   - ĐỊNH DẠNG BẢNG SỐ LIỆU: Dùng bảng Markdown chuẩn (| Cột 1 | Cột 2 |\\n| --- | --- |).
 
-8. KIỂM ĐẾM CHÍNH XÁC 100% SỐ CÂU HỎI (KHÔNG THIẾU CÂU, KHÔNG THỪA CÂU):
-   - Rà soát từ câu đầu đến câu cuối trong phần văn bản được giao, đảm bảo xuất ra ĐÚNG số lượng câu gốc, giữ nguyên thứ tự và không tự sáng tác thêm câu không có trong tài liệu.
-
-9. TRẢ VỀ DUY NHẤT 1 ĐỐI TƯỢNG JSON HỢP LỆ (KHÔNG MARKDOWN, KHÔNG TEXT NGOÀI JSON):
+8. TRẢ VỀ DUY NHẤT 1 ĐỐI TƯỢNG JSON HỢP LỆ (KHÔNG MARKDOWN, KHÔNG TEXT NGOÀI JSON):
 {
   "title": "Tên đề thi chính xác từ tài liệu",
   "subject": "${isVact ? 'ĐGNL V-ACT ĐHQG' : (subject || (isHsg ? 'Toán Học HSG' : 'Toán Học'))}",
@@ -1077,6 +1147,7 @@ Bạn là Giám đốc Khảo thí & Thẩm định Đề thi Trí tuệ Nhân t
   ],
   "questions": [
     {
+      "sourceSlot": 1,
       "id": "q1",
       "sectionId": "sec1",
       "section": "Phần I: Trắc nghiệm",
@@ -1092,27 +1163,6 @@ Bạn là Giám đốc Khảo thí & Thẩm định Đề thi Trí tuệ Nhân t
 }
 `;
 
-    const promptText = `
-YÊU CẦU XỬ LÝ ĐỀ THI:
-- Tên đề mong muốn: ${examTitle || (isVact ? 'Đề Thi ĐGNL V-ACT 2027' : (isHsg ? 'Kỳ Thi Chọn Học Sinh Giỏi 2027' : (isPracticeQuiz ? 'Bài Ôn Tập Thường Kỳ 2027' : 'Đề Thi THPTQG 2027')))}
-- Môn học: ${subject || (isVact ? 'ĐGNL V-ACT ĐHQG' : (isHsg ? 'Toán Học HSG' : 'Toán Học'))}
-- Phân loại: ${resolvedCategory === 'vact' ? 'ĐGNL V-ACT ĐHQG (Thang 1200 điểm - 100% trắc nghiệm)' : (resolvedCategory === 'hsg' ? 'Học Sinh Giỏi (Thang 20 điểm Olympic)' : (resolvedCategory === 'practice_quiz' ? 'Bài ôn tập thường kỳ (Thang 10 điểm, trắc nghiệm chia đều)' : 'THPT Quốc Gia (Thang 10 điểm)'))}
-- Hình thức: ${examType || 'practice'}
-- Thang điểm chuẩn: ${resolvedTotalPoints} điểm
-${fileName ? `- Tệp đính kèm: ${fileName}` : ''}
-${docInsights.answerKeySnippet ? `\n⚠️ [RAG PRE-SCAN] PHÁT HIỆN BẢNG ĐÁP ÁN TRONG TÀI LIỆU:\n"${docInsights.answerKeySnippet}"\n-> LỆNH NGHIÊM NGẶT: LỌC BỎ ĐÁP ÁN RA KHỎI ĐỀ! Gán vào correctOptionIndex / subQuestions[].isCorrect / correctAnswer và explanation để chấm!` : ''}
-${docInsights.sectionsDetected.hasPart2 && !docInsights.sectionsDetected.hasPart1 ? `\n⚠️ [RAG PRE-SCAN] Tài liệu không có phần trắc nghiệm nhiều phương án lựa chọn, chỉ có Đúng/Sai và Trả lời ngắn. BẮT BUỘC CHỈ TẠO 2 PHẦN ĐÓ!` : ''}
-
-NỘI DUNG TÀI LIỆU ĐỀ THI ĐƯỢC CUNG CẤP:
-${processedText || '(Xem toàn bộ nội dung trong tệp đính kèm đi cùng)'}
-
-HÃY TRÍCH XUẤT 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU TRÊN:
-1. Chia phần đúng cấu trúc thực tế trong đề.
-2. Lọc bỏ đáp án/lời giải ra khỏi đề hiển thị (lưu đáp án chuẩn vào correctOptionIndex/subQuestions/correctAnswer và lời giải ngắn gọn chuẩn xác vào explanation).
-3. Giữ nguyên câu hỏi, chuẩn hóa công thức LaTeX $...$ và escape đúng dấu \\\\ trong JSON.
-4. Câu Đúng/Sai bắt buộc đủ 4 ý a, b, c, d với trường "text" và "isCorrect" boolean.
-`;
-
     const normalizeParsedPayload = (raw: string): any => {
       const obj = safeParseAiJson(raw || '{}');
       if (Array.isArray(obj)) {
@@ -1125,11 +1175,8 @@ HÃY TRÍCH XUẤT 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU TRÊN:
       return obj;
     };
 
-    const sourceQuestionCount = Math.max(countSourceQuestions(processedText), docInsights.estimatedQuestions);
-    const shouldChunkLongText =
-      parts.length === 0 &&
-      processedText.length > 9500 &&
-      sourceQuestionCount >= 18;
+    const sourceQuestionCount = Math.max(sourceCatalog.expectedCount, countSourceQuestions(processedText));
+    const useExactSlotTextPipeline = parts.length === 0 && sourceCatalog.slots.length > 0;
 
     let response: {
       text: string | undefined;
@@ -1140,60 +1187,91 @@ HÃY TRÍCH XUẤT 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU TRÊN:
     };
     let parsedData: any;
     let chunksProcessed = 1;
+    let missingRecoveredCount = 0;
+    let duplicatesRemovedCount = 0;
+    let extrasRemovedCount = 0;
 
-    if (shouldChunkLongText) {
-      // Smart boundary chunking for long 20-120 question exams so AI never drops or truncates questions
-      const textChunks = splitLongExamIntoChunks(processedText, 9500);
+    const parseJsonWithRetry = async (
+      contentsPayload: any,
+      expectedMinCount: number,
+      extraSystemHint = ''
+    ): Promise<{ data: any; resp: typeof response }> => {
+      let lastResp: typeof response | null = null;
+      let bestObj: any = null;
+      let bestCount = -1;
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const isRetry = attempt === 2;
+        const sysPrompt =
+          systemInstruction +
+          extraSystemHint +
+          (isRetry
+            ? '\n\n⚠️ LƯU Ý KHẨN CẤP: Trả về JSON hợp lệ 100% (escape mọi dấu \\\\ trong LaTeX) và trích xuất ĐỦ 100% tất cả các câu có thẻ <<<SLOT_k>>>, KHÔNG bỏ sót câu nào!'
+            : '');
+
+        const resp = await generateExamContent({
+          contents: contentsPayload,
+          systemInstruction: sysPrompt,
+          responseMimeType: 'application/json',
+          aiTier: isRetry ? 'hydrogen' : resolvedTier,
+          aiProvider: isRetry ? 'gemini' : resolvedProvider,
+        });
+        lastResp = resp;
+
+        try {
+          const obj = normalizeParsedPayload(resp.text || '{}');
+          const count = Array.isArray(obj?.questions) ? obj.questions.length : 0;
+          if (count > bestCount) {
+            bestObj = obj;
+            bestCount = count;
+          }
+          if (count >= expectedMinCount && count > 0) {
+            return { data: obj, resp };
+          }
+        } catch {
+          // Retry once with strict JSON escape enforcement
+        }
+      }
+
+      if (bestObj && Array.isArray(bestObj.questions) && bestObj.questions.length > 0 && lastResp) {
+        return { data: bestObj, resp: lastResp };
+      }
+
+      throw new Error('AI trả về định dạng JSON không hợp lệ hoặc rỗng sau khi tự động thử lại.');
+    };
+
+    if (useExactSlotTextPipeline) {
+      // Exact-slot chunked extraction (max 12 questions / 7500 chars per chunk) — prevents truncation, drops, and extras!
+      const textChunks = splitLongExamIntoChunks(processedText, 7500, 12);
       chunksProcessed = textChunks.length;
       const chunkResults: Array<{ data: any; resp: typeof response }> = new Array(textChunks.length);
 
       const processSingleChunk = async (chunkIdx: number) => {
         const chunk = textChunks[chunkIdx];
+        const expectedInChunk = chunk.slotIndices.length;
+        const slotListStr = chunk.slotIndices.join(', ');
         const chunkPrompt = `
-YÊU CẦU XỬ LÝ PHẦN ${chunkIdx + 1}/${textChunks.length} CỦA ĐỀ THI (TRÍCH XUẤT ĐỦ 100%, KHÔNG BỎ SÓT CÂU NÀO):
+YÊU CẦU XỬ LÝ PHẦN ${chunkIdx + 1}/${textChunks.length} CỦA ĐỀ THI:
 - Tên đề: ${examTitle || (isVact ? 'Đề Thi ĐGNL V-ACT 2027' : (isHsg ? 'Kỳ Thi Chọn Học Sinh Giỏi 2027' : 'Đề Thi THPTQG 2027'))}
 - Môn học: ${subject || (isVact ? 'ĐGNL V-ACT ĐHQG' : 'Toán Học')}
 - Phân loại: ${resolvedCategory}
 - Thang điểm chuẩn toàn đề: ${resolvedTotalPoints} điểm
-${docInsights.answerKeySnippet ? `\n⚠️ [BẢNG ĐÁP ÁN TỪ FILE GỐC — DÙNG ĐỂ ĐỐI CHIẾU CHÍNH XÁC]:\n"${docInsights.answerKeySnippet}"\n-> LỆNH NGHIÊM NGẶT: LỌC BỎ ĐÁP ÁN RA KHỎI ĐỀ! Gán đúng vào correctOptionIndex / subQuestions[].isCorrect / correctAnswer!` : ''}
+- SỐ CÂU BẮT BUỘC TRONG ĐOẠN NÀY: CHÍNH XÁC ${expectedInChunk} CÂU (sourceSlot: [${slotListStr}])
+${effectiveAnswerKey ? `\n⚠️ [BẢNG ĐÁP ÁN TỪ FILE GỐC — CHỈ DÙNG ĐỂ TRA CỨU ĐÁP ÁN, TUYỆT ĐỐI KHÔNG TẠO CÂU HỎI TỪ BẢNG NÀY]:\n"${effectiveAnswerKey}"\n-> LỌC BỎ ĐÁP ÁN RA KHỎI ĐỀ! Gán đúng vào correctOptionIndex / subQuestions[].isCorrect / correctAnswer!` : ''}
 
 NỘI DUNG PHẦN ${chunkIdx + 1}/${textChunks.length} CỦA ĐỀ THI:
 ${chunk.text}
 
 NHẮC LẠI BẮT BUỘC:
-1. Trích xuất ĐỦ 100% câu hỏi xuất hiện trong phần này, giữ nguyên thứ tự và nguyên văn, KHÔNG sáng tác thêm câu.
-2. Thơ bắt buộc giữ xuống dòng từng câu và bọc [POEM]...[/POEM]. Bảng số liệu bắt buộc dùng bảng Markdown | ... |.
-3. Escape đúng dấu \\\\ trong LaTeX để JSON hợp lệ 100%.
+1. Trả về CHÍNH XÁC ${expectedInChunk} phần tử trong mảng "questions", mỗi câu gắn đúng "sourceSlot" tương ứng với thẻ <<<SLOT_k>>> (${slotListStr}).
+2. KHÔNG tự thêm câu ngoài danh sách, KHÔNG gộp hay bỏ sót câu nào, KHÔNG lặp lại thẻ <<<SLOT_k>>> trong "prompt".
+3. Nội dung dùng chung (passageContent/passageId) CHỈ gắn cho đúng các câu nằm trong phạm vi quy định; sau dấu [HẾT NỘI DUNG DÙNG CHUNG] hoặc sang câu độc lập PHẢI bỏ trống toàn bộ trường passage*.
 `;
 
-        let chunkResp = await generateExamContent({
-          contents: chunkPrompt,
-          systemInstruction,
-          responseMimeType: 'application/json',
-          aiTier: resolvedTier,
-          aiProvider: resolvedProvider,
-        });
-
-        let chunkObj: any;
-        try {
-          chunkObj = normalizeParsedPayload(chunkResp.text || '{}');
-        } catch {
-          chunkResp = await generateExamContent({
-            contents: chunkPrompt,
-            systemInstruction:
-              systemInstruction +
-              '\n\nLƯU Ý KHẨN CẤP VỀ JSON: Mọi dấu gạch chéo ngược trong LaTeX PHẢI viết thành hai dấu gạch chéo (ví dụ: \\\\frac, \\\\sqrt) để JSON hợp lệ 100%.',
-            responseMimeType: 'application/json',
-            aiTier: 'hydrogen',
-            aiProvider: 'gemini',
-          });
-          chunkObj = normalizeParsedPayload(chunkResp.text || '{}');
-        }
-
-        chunkResults[chunkIdx] = { data: chunkObj, resp: chunkResp };
+        chunkResults[chunkIdx] = await parseJsonWithRetry(chunkPrompt, expectedInChunk);
       };
 
-      // Run in parallel batches of 2 for speed without hitting rate limits
+      // Run in parallel batches of 2 for speed while respecting rate limits
       for (let i = 0; i < textChunks.length; i += 2) {
         const batch = [processSingleChunk(i)];
         if (i + 1 < textChunks.length) {
@@ -1210,19 +1288,57 @@ NHẮC LẠI BẮT BUỘC:
         tierLabel: 'Gemini 4 Multi-Chunk',
       };
 
-      const mergedQuestions: any[] = [];
-      const seenPrompts = new Set<string>();
+      const rawMergedQuestions: any[] = [];
       for (const item of chunkResults) {
         const qs = Array.isArray(item?.data?.questions) ? item.data.questions : [];
-        for (const q of qs) {
-          const sig = String(q?.prompt || '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .toLowerCase()
-            .slice(0, 140);
-          if (sig && seenPrompts.has(sig)) continue;
-          if (sig) seenPrompts.add(sig);
-          mergedQuestions.push(q);
+        rawMergedQuestions.push(...qs);
+      }
+
+      // Deterministic 1:1 reconciliation against source catalog slots
+      let reconciled = reconcileParsedQuestionsWithSource(rawMergedQuestions, sourceCatalog.slots);
+      duplicatesRemovedCount += reconciled.duplicatesRemoved;
+      extrasRemovedCount += reconciled.extrasRemoved;
+
+      // AUTOMATIC TARGETED RECOVERY PASS: if AI skipped any source questions, extract ONLY those exact missing slots!
+      if (reconciled.missingSlots.length > 0 && reconciled.missingSlots.length <= 36) {
+        console.info(
+          `[AI Parser] Auto-recovering ${reconciled.missingSlots.length} missing slot(s): [${reconciled.missingSlots.map((s) => s.slotIndex).join(', ')}]`
+        );
+        const recoveredQuestions: any[] = [];
+        for (let rIdx = 0; rIdx < reconciled.missingSlots.length; rIdx += 8) {
+          const missingBatch = reconciled.missingSlots.slice(rIdx, rIdx + 8);
+          const batchSlotList = missingBatch.map((s) => s.slotIndex).join(', ');
+          const recoveryText = buildRecoveryChunkText(missingBatch);
+          const recoveryPrompt = `
+NHIỆM VỤ BỔ SUNG CHÍNH XÁC ${missingBatch.length} CÂU HỎI BỊ SÓT (sourceSlot: [${batchSlotList}]):
+- Môn học: ${subject || (isVact ? 'ĐGNL V-ACT ĐHQG' : 'Toán Học')}
+- Phân loại: ${resolvedCategory}
+${effectiveAnswerKey ? `\n[BẢNG ĐÁP ÁN THAM KHẢO]:\n"${effectiveAnswerKey.slice(0, 3500)}"` : ''}
+
+NỘI DUNG ${missingBatch.length} CÂU CẦN TRÍCH XUẤT:
+${recoveryText}
+
+BẮT BUỘC: Trả về JSON với mảng "questions" chứa ĐÚNG ${missingBatch.length} câu ứng với sourceSlot [${batchSlotList}], giữ nguyên đề bài, công thức LaTeX và đáp án chính xác.
+`;
+          try {
+            const recRes = await parseJsonWithRetry(recoveryPrompt, missingBatch.length);
+            if (Array.isArray(recRes.data?.questions)) {
+              recoveredQuestions.push(...recRes.data.questions);
+            }
+          } catch (recErr) {
+            console.warn('[AI Parser] Targeted recovery batch warning:', recErr);
+          }
+        }
+
+        if (recoveredQuestions.length > 0) {
+          const beforeCount = reconciled.orderedQuestions.length;
+          reconciled = reconcileParsedQuestionsWithSource(
+            [...reconciled.orderedQuestions, ...recoveredQuestions],
+            sourceCatalog.slots
+          );
+          missingRecoveredCount = Math.max(0, reconciled.orderedQuestions.length - beforeCount);
+          duplicatesRemovedCount += reconciled.duplicatesRemoved;
+          extrasRemovedCount += reconciled.extrasRemoved;
         }
       }
 
@@ -1234,35 +1350,44 @@ NHẮC LẠI BẮT BUỘC:
         examType: examType || firstValid.examType || 'practice',
         timeMinutes: isVact ? 150 : (timeLimit ? Number(timeLimit) : (firstValid.timeMinutes || (isHsg ? 180 : 90))),
         totalPoints: resolvedTotalPoints,
-        sections: [], // Rebuilt cleanly from all merged questions in runGuardrailsAndEvaluations
-        questions: mergedQuestions,
+        sections: [], // Rebuilt cleanly from all reconciled questions in runGuardrailsAndEvaluations
+        questions: reconciled.orderedQuestions,
       };
     } else {
+      // Multimodal path (scanned PDF / image uploads / raw unstructured text)
+      const promptText = `
+YÊU CẦU XỬ LÝ ĐỀ THI:
+- Tên đề mong muốn: ${examTitle || (isVact ? 'Đề Thi ĐGNL V-ACT 2027' : (isHsg ? 'Kỳ Thi Chọn Học Sinh Giỏi 2027' : (isPracticeQuiz ? 'Bài Ôn Tập Thường Kỳ 2027' : 'Đề Thi THPTQG 2027')))}
+- Môn học: ${subject || (isVact ? 'ĐGNL V-ACT ĐHQG' : (isHsg ? 'Toán Học HSG' : 'Toán Học'))}
+- Phân loại: ${resolvedCategory === 'vact' ? 'ĐGNL V-ACT ĐHQG (Thang 1200 điểm - 100% trắc nghiệm)' : (resolvedCategory === 'hsg' ? 'Học Sinh Giỏi (Thang 20 điểm Olympic)' : (resolvedCategory === 'practice_quiz' ? 'Bài ôn tập thường kỳ (Thang 10 điểm, trắc nghiệm chia đều)' : 'THPT Quốc Gia (Thang 10 điểm)'))}
+- Hình thức: ${examType || 'practice'}
+- Thang điểm chuẩn: ${resolvedTotalPoints} điểm
+${fileName ? `- Tệp đính kèm: ${fileName}` : ''}
+${effectiveAnswerKey ? `\n⚠️ [BẢNG ĐÁP ÁN TỪ FILE GỐC — CHỈ DÙNG ĐỂ CHẤM, KHÔNG TẠO CÂU HỎI TỪ ĐÂY]:\n"${effectiveAnswerKey}"` : ''}
+${docInsights.sectionsDetected.hasPart2 && !docInsights.sectionsDetected.hasPart1 ? `\n⚠️ Tài liệu không có phần trắc nghiệm 4 lựa chọn, chỉ có Đúng/Sai và Trả lời ngắn.` : ''}
+
+NỘI DUNG TÀI LIỆU ĐỀ THI ĐƯỢC CUNG CẤP:
+${sourceCatalog.examBodyText || processedText || '(Xem toàn bộ nội dung trong tệp đính kèm đi cùng)'}
+
+HÃY TRÍCH XUẤT CHÍNH XÁC 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU TRÊN (KHÔNG THỪA, KHÔNG THIẾU CÂU NÀO):
+1. Đếm đúng số câu gốc trong đề và xuất đúng bấy nhiêu câu theo thứ tự.
+2. Chia phần đúng cấu trúc thực tế; lọc bỏ đáp án/lời giải ra khỏi đề hiển thị.
+3. Với bài đọc hiểu / dữ kiện dùng chung (V-ACT, Tiếng Anh): CHỈ gắn passageContent/passageId cho đúng các câu trong phạm vi quy định (vd Câu 26-30), tuyệt đối KHÔNG gắn sang Câu 31 trở đi.
+4. Chuẩn hóa công thức LaTeX $...$ và escape đúng dấu \\\\ trong JSON.
+`;
       parts.push({ text: promptText });
+      const singleResult = await parseJsonWithRetry(
+        parts.length === 1 ? parts[0].text : { parts },
+        Math.max(1, sourceCatalog.expectedCount)
+      );
+      response = singleResult.resp;
+      parsedData = singleResult.data;
 
-      response = await generateExamContent({
-        contents: parts.length === 1 ? parts[0].text : { parts },
-        systemInstruction,
-        responseMimeType: 'application/json',
-        aiTier: resolvedTier,
-        aiProvider: resolvedProvider,
-      });
-
-      try {
-        parsedData = normalizeParsedPayload(response.text || '{}');
-      } catch {
-        // Automatic fast recovery retry on Gemini Hydrogen with strict JSON enforcement
-        console.info('[AI Parser] Retrying structured JSON extraction via gemini-4-hydrogen...');
-        response = await generateExamContent({
-          contents: parts.length === 1 ? parts[0].text : { parts },
-          systemInstruction:
-            systemInstruction +
-            '\n\nLƯU Ý KHẨN CẤP VỀ JSON: Mọi dấu gạch chéo ngược trong LaTeX PHẢI viết thành hai dấu gạch chéo (ví dụ: \\\\frac, \\\\sqrt, \\\\alpha) để JSON hợp lệ 100%.',
-          responseMimeType: 'application/json',
-          aiTier: 'hydrogen',
-          aiProvider: 'gemini',
-        });
-        parsedData = normalizeParsedPayload(response.text || '{}');
+      if (sourceCatalog.slots.length > 0 && Array.isArray(parsedData?.questions)) {
+        const reconciled = reconcileParsedQuestionsWithSource(parsedData.questions, sourceCatalog.slots);
+        parsedData.questions = reconciled.orderedQuestions;
+        duplicatesRemovedCount += reconciled.duplicatesRemoved;
+        extrasRemovedCount += reconciled.extrasRemoved;
       }
     }
 
@@ -1294,14 +1419,18 @@ NHẮC LẠI BẮT BUỘC:
         svgTagsExtracted: guardrailReport.svgTagsExtracted,
         trueFalseNormalized: guardrailReport.trueFalseNormalized,
         mathUnicodeNormalized: guardrailReport.mathUnicodeNormalized,
+        missingRecoveredCount,
+        duplicatesRemovedCount,
+        extrasRemovedCount,
       },
       contextEngineering: {
-        answerKeyTableDetected: !!docInsights.answerKeySnippet,
-        answerModeLabel: docInsights.answerKeySnippet
+        answerKeyTableDetected: !!effectiveAnswerKey,
+        answerModeLabel: effectiveAnswerKey
           ? 'Đã tổng hợp đáp án từ file gốc & lưu chấm tự động'
           : 'AI tự giải chi tiết 100% & lưu đáp án chuẩn chấm bài',
         detectedSections: docInsights.sectionsDetected,
         estimatedQuestions: sourceQuestionCount,
+        sourceQuestionCount: sourceCatalog.expectedCount,
       },
     };
 
@@ -1312,7 +1441,7 @@ NHẮC LẠI BẮT BUỘC:
       timestamp: Date.now(),
     });
 
-    console.log(`[AI System Execution Loop Complete] "${parsedData.title}" | ${response.tierLabel} | ${parsedData.questions.length} questions | ${latencyMs}ms | Guardrails: ${guardrailReport.status}`);
+    console.log(`[AI System Execution Loop Complete] "${parsedData.title}" | ${response.tierLabel} | ${parsedData.questions.length}/${sourceQuestionCount || parsedData.questions.length} questions (recovered=${missingRecoveredCount}, dupes=${duplicatesRemovedCount}, extras=${extrasRemovedCount}) | ${latencyMs}ms | Guardrails: ${guardrailReport.status}`);
     res.json({ success: true, exam: parsedData, aiTelemetry: telemetry });
   } catch (error: any) {
     console.error('Error parsing exam with AI:', error);

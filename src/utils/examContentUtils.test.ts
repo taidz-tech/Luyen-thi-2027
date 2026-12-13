@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildRecoveryChunkText,
   convertHtmlTablesToMarkdown,
   countSourceQuestions,
+  extractSourceQuestionCatalog,
   splitLongExamIntoChunks,
   formatRichExamHtml,
   looksLikePoetryBlock,
   normalizeVietnameseUnicode,
+  reconcileParsedQuestionsWithSource,
 } from './examContentUtils.ts';
 
 test('convertHtmlTablesToMarkdown preserves multi-column DOCX tables cleanly', () => {
@@ -140,4 +143,127 @@ test('normalizeVietnameseUnicode repairs NFD combining marks, split codas, and s
   assert.match(html, /<p class="exam-poem-line">Có muốn ăn nhãn thì lồng sang đây\.<\/p>/);
   assert.match(html, /<p class="exam-poem-line">Sang đây anh nắm cổ tay,<\/p>/);
 });
+
+test('extractSourceQuestionCatalog separates trailing Answer Key and handles THPTQG per-section numbering resets (12 + 4 + 6 = 22)', () => {
+  const part1 = Array.from({ length: 12 }, (_, i) => `Câu ${i + 1}. Câu hỏi trắc nghiệm số ${i + 1}\nA. 1\nB. 2\nC. 3\nD. 4`).join('\n\n');
+  const part2 = Array.from({ length: 4 }, (_, i) => `Câu ${i + 1}. Câu hỏi Đúng/Sai số ${i + 1}\na) Ý a\nb) Ý b\nc) Ý c\nd) Ý d`).join('\n\n');
+  const part3 = Array.from({ length: 6 }, (_, i) => `Câu ${i + 1}. Câu hỏi trả lời ngắn số ${i + 1}`).join('\n\n');
+  const answerKey = [
+    'BẢNG ĐÁP ÁN VÀ HƯỚNG DẪN GIẢI CHI TIẾT',
+    'Câu 1. Chọn A vì ...',
+    'Câu 2. Chọn B vì ...',
+    'Câu 3. Chọn C vì ...',
+  ].join('\n');
+
+  const fullDoc = [
+    'PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn.',
+    part1,
+    'PHẦN II. Câu trắc nghiệm đúng sai.',
+    part2,
+    'PHẦN III. Câu trắc nghiệm trả lời ngắn.',
+    part3,
+    answerKey,
+  ].join('\n\n');
+
+  const catalog = extractSourceQuestionCatalog(fullDoc);
+  assert.equal(catalog.expectedCount, 22, 'Must count exact 12 + 4 + 6 = 22 questions and ignore trailing answer key');
+  assert.equal(countSourceQuestions(fullDoc), 22);
+  assert.match(catalog.answerKeyText, /BẢNG ĐÁP ÁN/);
+  assert.doesNotMatch(catalog.examBodyText, /BẢNG ĐÁP ÁN/);
+});
+
+test('splitLongExamIntoChunks expires Q26-30 stimulus cleanly before standalone Q31 and never injects expired passage into next chunk', () => {
+  const stimulus26To30 =
+    'Dựa vào thông tin dưới đây để trả lời các câu từ 26 đến 30:\n' +
+    'Nội dung văn học dùng riêng cho câu 26 tới 30 với độ dài vừa đủ để kiểm thử chia chunk chính xác.';
+  const q26To30 = Array.from(
+    { length: 5 },
+    (_, i) => `Câu ${26 + i}. Câu hỏi dùng chung số ${26 + i} thuộc bài đọc 26-30.\nA. 1\nB. 2\nC. 3\nD. 4`
+  ).join('\n\n');
+  const q31To34 = Array.from(
+    { length: 4 },
+    (_, i) => `Câu ${31 + i}. Câu hỏi độc lập số ${31 + i} không có bài đọc chung.\nA. 1\nB. 2\nC. 3\nD. 4`
+  ).join('\n\n');
+
+  const examText = `PHẦN I: TIẾNG VIỆT\n\n${stimulus26To30}\n\n${q26To30}\n\n${q31To34}`;
+  const catalog = extractSourceQuestionCatalog(examText);
+  assert.equal(catalog.expectedCount, 9);
+  assert.ok(catalog.slots[4].stimulusBlock.includes('câu 26 tới 30'), 'Q30 must still have stimulus');
+  assert.equal(catalog.slots[5].stimulusBlock, '', 'Q31 must NOT inherit expired Q26-30 stimulus');
+
+  // Case A: Chunk boundary lands right after Q30 (max 5 questions per chunk)
+  const chunksAt5 = splitLongExamIntoChunks(examText, 2000, 5);
+  assert.equal(chunksAt5.length, 2);
+  assert.match(chunksAt5[0].text, /Nội dung văn học dùng riêng cho câu 26 tới 30/);
+  assert.doesNotMatch(
+    chunksAt5[1].text,
+    /Nội dung văn học dùng riêng cho câu 26 tới 30/,
+    'Chunk starting at standalone Q31+ must NEVER have expired Q26-30 stimulus prepended'
+  );
+
+  // Case B: Smaller char budget splits mid-group and later standalone chunk still has zero expired stimulus
+  const smallChunks = splitLongExamIntoChunks(examText, 450, 5);
+  assert.ok(smallChunks.length >= 3);
+  const lastChunk = smallChunks[smallChunks.length - 1];
+  assert.doesNotMatch(
+    lastChunk.text,
+    /Nội dung văn học dùng riêng cho câu 26 tới 30/,
+    'Later standalone chunk must NEVER receive expired Q26-30 stimulus'
+  );
+  const chunkWith30And31 = smallChunks.find((c) => /Câu 30\./.test(c.text) && /Câu 31\./.test(c.text));
+  if (chunkWith30And31) {
+    assert.match(chunkWith30And31.text, /HẾT NỘI DUNG DÙNG CHUNG/);
+  }
+});
+
+test('reconcileParsedQuestionsWithSource deduplicates, prunes hallucinated extras, strips slot markers, and recovers missing slots to exact 1:1 count', () => {
+  const doc = Array.from(
+    { length: 5 },
+    (_, i) => `Câu ${i + 1}. Câu hỏi gốc số ${i + 1}\nA. 1\nB. 2\nC. 3\nD. 4`
+  ).join('\n\n');
+  const catalog = extractSourceQuestionCatalog(doc);
+  assert.equal(catalog.expectedCount, 5);
+
+  // Simulate imperfect AI output: slot 3 missing, slot 2 duplicated, slot 99 hallucinated extra, slot 1 has leaked marker
+  const imperfectAiOutput = [
+    { sourceSlot: 1, prompt: '<<<SLOT_1>>> Câu hỏi gốc số 1', options: ['A', 'B', 'C', 'D'] },
+    { sourceSlot: 2, prompt: 'Câu 2 ngắn' },
+    { sourceSlot: 2, prompt: 'Câu hỏi gốc số 2 đầy đủ chi tiết hơn', options: ['A', 'B', 'C', 'D'], explanation: 'Giải' },
+    { sourceSlot: 4, prompt: 'Câu hỏi gốc số 4', options: ['A', 'B', 'C', 'D'] },
+    { sourceSlot: 5, prompt: 'Câu hỏi gốc số 5', options: ['A', 'B', 'C', 'D'] },
+    { sourceSlot: 99, prompt: 'Câu bịa thêm ngoài đề', options: ['A', 'B', 'C', 'D'] },
+  ];
+
+  const firstPass = reconcileParsedQuestionsWithSource(imperfectAiOutput, catalog.slots);
+  assert.equal(firstPass.orderedQuestions.length, 4);
+  assert.equal(firstPass.duplicatesRemoved, 1);
+  assert.equal(firstPass.extrasRemoved, 1);
+  assert.deepEqual(
+    firstPass.missingSlots.map((s) => s.slotIndex),
+    [3]
+  );
+  assert.equal(firstPass.orderedQuestions[0].prompt, 'Câu hỏi gốc số 1');
+  assert.equal(firstPass.orderedQuestions[1].prompt, 'Câu hỏi gốc số 2 đầy đủ chi tiết hơn');
+
+  // Verify recovery chunk builder includes ONLY slot 3
+  const recoveryText = buildRecoveryChunkText(firstPass.missingSlots);
+  assert.match(recoveryText, /<<<SLOT_3>>>/);
+  assert.doesNotMatch(recoveryText, /<<<SLOT_1>>>/);
+
+  // Merge recovered slot 3 back -> exact 5/5 in exact 1..5 order!
+  const finalPass = reconcileParsedQuestionsWithSource(
+    [
+      ...firstPass.orderedQuestions,
+      { sourceSlot: 3, prompt: 'Câu hỏi gốc số 3', options: ['A', 'B', 'C', 'D'] },
+    ],
+    catalog.slots
+  );
+  assert.equal(finalPass.orderedQuestions.length, 5);
+  assert.equal(finalPass.missingSlots.length, 0);
+  assert.deepEqual(
+    finalPass.orderedQuestions.map((q) => q.sourceSlot),
+    [1, 2, 3, 4, 5]
+  );
+});
+
 

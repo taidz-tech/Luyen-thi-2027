@@ -129,6 +129,9 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       if (passageScrollRef.current) {
         passageScrollRef.current.scrollTop = 0;
       }
+      if (nextGroupId) {
+        setPassageHeightMode((prev) => (prev === 'collapsed' ? 'normal' : prev));
+      }
       if (prevPassageGroupIdRef.current !== null || currentIndex > 0) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }

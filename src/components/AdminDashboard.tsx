@@ -732,42 +732,67 @@ D. I(-1; -2; -3)`);
     const effectiveTime = examType === 'practice' ? null : (Number(timeMinutes) || 90);
     const targetPoints = isVact ? 1200 : (isHsg ? 20.0 : 10.0);
 
-    try {
-      const res = await fetch('/api/gemini/parse-exam', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          rawContent: rawText,
-          fileBase64: uploadedFile?.base64,
-          fileName: uploadedFile?.name,
-          mimeType: uploadedFile?.mimeType,
-          examTitle,
-          subject,
-          category,
-          examType,
-          timeLimit: effectiveTime,
-          targetTotalPoints: targetPoints,
-          aiTier,
-          aiProvider,
-          fastTextMode,
-        }),
-      });
+    const payloadBody = JSON.stringify({
+      rawContent: rawText,
+      fileBase64: uploadedFile?.base64,
+      fileName: uploadedFile?.name,
+      mimeType: uploadedFile?.mimeType,
+      examTitle,
+      subject,
+      category,
+      examType,
+      timeLimit: effectiveTime,
+      targetTotalPoints: targetPoints,
+      aiTier,
+      aiProvider,
+      fastTextMode,
+    });
 
-      const rawRespText = await res.text();
+    try {
+      let res: Response | null = null;
+      let rawRespText = '';
       let data: any = null;
-      try {
-        data = rawRespText ? JSON.parse(rawRespText) : null;
-      } catch {
-        data = null;
+
+      // Automatic silent retry (up to 2 attempts) on transient 502/503/504/network hiccups
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          res = await fetch('/api/gemini/parse-exam', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payloadBody,
+          });
+          rawRespText = await res.text();
+          try {
+            data = rawRespText ? JSON.parse(rawRespText) : null;
+          } catch {
+            data = null;
+          }
+
+          const shouldRetryTransient =
+            attempt < 2 &&
+            (res.status === 502 ||
+              res.status === 503 ||
+              res.status === 504 ||
+              (res.status === 500 && !data?.success));
+
+          if (!shouldRetryTransient) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        } catch (netErr) {
+          if (attempt >= 2) throw netErr;
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
       }
 
-      if (!data) {
-        if (res.status === 413) {
+      if (!res || !data) {
+        const status = res?.status || 0;
+        if (status === 413) {
           setAiError('Tệp tải lên quá lớn so với giới hạn máy chủ (413). Hãy nén tệp nhỏ hơn hoặc bật chế độ Đọc Văn Bản Siêu Tốc.');
-        } else if (res.status === 504 || res.status === 502) {
+        } else if (status === 504 || status === 502) {
           setAiError('AI đang xử lý đề quá dài dẫn đến quá thời gian chờ (504). Hãy chọn cấp độ Hydrogen (Siêu tốc) hoặc chia đề thành 2 phần.');
         } else {
-          setAiError(`Máy chủ phản hồi mã ${res.status}. Vui lòng thử lại hoặc chuyển sang chế độ Gemini Hydrogen.`);
+          setAiError(`Máy chủ phản hồi mã ${status}. Vui lòng thử lại hoặc chuyển sang chế độ Gemini Hydrogen.`);
         }
         return;
       }
@@ -797,8 +822,15 @@ D. I(-1; -2; -3)`);
           ? 'Đã tách & tổng hợp bảng đáp án gốc từ file để tự động chấm điểm'
           : 'File không kèm đáp án — AI đã tự giải chính xác 100% và lưu đáp án chuẩn để chấm bài';
         const usedProvider = (data.aiTelemetry?.provider || aiProvider).toUpperCase();
+        const detectedSourceCount = Number(data.aiTelemetry?.contextEngineering?.sourceQuestionCount || 0);
+        const countBadge =
+          detectedSourceCount > 0 && completeExam.questions.length === detectedSourceCount
+            ? ` (khớp chuẩn ${completeExam.questions.length}/${detectedSourceCount} câu so với file gốc)`
+            : detectedSourceCount > 0
+            ? ` (đối chiếu file gốc: ${completeExam.questions.length}/${detectedSourceCount} câu)`
+            : '';
         setAiSuccessMsg(
-          `Xử lý thành công ${completeExam.questions.length} câu hỏi (${usedProvider} • ${aiTier.toUpperCase()})! ${answerModeMsg}, chuẩn hóa sạch 100% công thức LaTeX.`
+          `Xử lý thành công ${completeExam.questions.length} câu hỏi${countBadge} • ${usedProvider} (${aiTier.toUpperCase()})! ${answerModeMsg}, chuẩn hóa sạch 100% công thức LaTeX.`
         );
       } else {
         const detailSuffix = data.details ? ` (${String(data.details).slice(0, 160)})` : '';
