@@ -117,9 +117,11 @@
   border: 1px solid rgba(245, 158, 11, 0.28);
   border-left: 3.5px solid rgba(245, 158, 11, 0.75);
   background: rgba(15, 23, 42, 0.52);
-  font-family: 'Georgia', 'Times New Roman', 'Be Vietnam Pro', serif;
-  font-size: 1.03em;
-  line-height: 1.9;
+  font-family: 'Noto Serif', 'Be Vietnam Pro', system-ui, -apple-system, serif;
+  font-size: 1.04em;
+  line-height: 1.95;
+  font-feature-settings: "kern" 1, "liga" 1;
+  text-rendering: optimizeLegibility;
 }
 
 .exam-poem-stanza {
@@ -133,7 +135,7 @@
   margin: 0;
   padding-left: 0.5rem;
   text-indent: 0;
-  letter-spacing: 0.01em;
+  letter-spacing: normal;
 }
 
 .exam-poem-citation {

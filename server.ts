@@ -13,6 +13,7 @@ import { safeParseAiJson } from './src/utils/jsonRepair.ts';
 import {
   convertHtmlTablesToMarkdown,
   countSourceQuestions,
+  normalizeVietnameseUnicode,
   splitLongExamIntoChunks,
 } from './src/utils/examContentUtils.ts';
 
@@ -110,7 +111,7 @@ function preScanDocumentStructure(text: string) {
 
 function cleanLatexArtifacts(text: string): string {
   if (!text || typeof text !== 'string') return '';
-  return sanitizeExamLatexText(text);
+  return sanitizeExamLatexText(normalizeVietnameseUnicode(text));
 }
 
 /**
@@ -164,7 +165,10 @@ function runGuardrailsAndEvaluations(
       if (beforeClean !== q.prompt) answerLeaksScrubbed++;
     }
 
-    // Clean explanation LaTeX artifacts
+    // Clean passage & explanation Vietnamese Unicode / LaTeX artifacts
+    if (q.passage && typeof q.passage === 'string') {
+      q.passage = cleanLatexArtifacts(q.passage);
+    }
     if (q.explanation && typeof q.explanation === 'string') {
       q.explanation = cleanLatexArtifacts(q.explanation);
     }

@@ -6,6 +6,7 @@ import {
   splitLongExamIntoChunks,
   formatRichExamHtml,
   looksLikePoetryBlock,
+  normalizeVietnameseUnicode,
 } from './examContentUtils.ts';
 
 test('convertHtmlTablesToMarkdown preserves multi-column DOCX tables cleanly', () => {
@@ -98,3 +99,45 @@ test('splitLongExamIntoChunks splits strictly at question boundaries and carries
     assert.equal(found, true, `Missing Câu ${n} across chunks`);
   }
 });
+
+test('normalizeVietnameseUnicode repairs NFD combining marks, split codas, and spacing accents in Vietnamese poetry', () => {
+  // 1. Decomposed NFD & PDF-split combining marks (exact words from user screenshot)
+  const brokenNfd = [
+    'Lời ca 1:',
+    'Cô kia că\u0301 t cỏ bên sông,',
+    'Có muô\u0301 n ăn nhãn thì lô\u0300 ng sang đây.',
+    'Sang đây anh nă\u0301 m cổ tay,',
+  ].join('\n');
+
+  const fixedNfd = normalizeVietnameseUnicode(brokenNfd);
+  assert.equal(
+    fixedNfd,
+    [
+      'Lời ca 1:',
+      'Cô kia cắt cỏ bên sông,',
+      'Có muốn ăn nhãn thì lồng sang đây.',
+      'Sang đây anh nắm cổ tay,',
+    ].join('\n')
+  );
+
+  // 2. Spacing accent characters (´ and `) extracted by pdf-parse
+  const brokenSpacing = 'Cô kia că´ t cỏ bên sông, Có muô ´ n ăn nhãn thì lô ` ng sang đây. Sang đây anh nă´m cổ tay,';
+  assert.equal(
+    normalizeVietnameseUnicode(brokenSpacing),
+    'Cô kia cắt cỏ bên sông, Có muốn ăn nhãn thì lồng sang đây. Sang đây anh nắm cổ tay,'
+  );
+
+  // 3. Reversed combining diacritics (tone before breve)
+  assert.equal(normalizeVietnameseUnicode('ca\u0301\u0306t'), 'cắt');
+
+  // 4. Safety: never merge two distinct Vietnamese words ("Có nhà", "Cô kia", "thì lồng")
+  assert.equal(normalizeVietnameseUnicode('Co\u0301 nha\u0300 bên sông'), 'Có nhà bên sông');
+
+  // 5. End-to-end through formatRichExamHtml renders clean precomposed poem lines
+  const html = formatRichExamHtml(brokenNfd);
+  assert.match(html, /class="exam-poem-block"/);
+  assert.match(html, /<p class="exam-poem-line">Cô kia cắt cỏ bên sông,<\/p>/);
+  assert.match(html, /<p class="exam-poem-line">Có muốn ăn nhãn thì lồng sang đây\.<\/p>/);
+  assert.match(html, /<p class="exam-poem-line">Sang đây anh nắm cổ tay,<\/p>/);
+});
+

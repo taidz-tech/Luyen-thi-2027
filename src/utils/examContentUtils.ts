@@ -427,6 +427,80 @@ export function looksLikePoetryBlock(lines: string[]): boolean {
   return verseLengthCount / nonEmpty.length >= 0.8 && avgLen <= 52;
 }
 
+const VIET_VOWEL_CLASS = 'aăâeêioôơuưyAĂÂEÊIOÔƠUƯY';
+const VIET_MODIFIED_VOWEL_CLASS = 'ăâêôơưĂÂÊÔƠƯ';
+const SPACING_TONE_MAP: Record<string, string> = {
+  '\u00B4': '\u0301', // acute accent ´ -> combining acute
+  '\u02CA': '\u0301', // modifier letter acute ˊ -> combining acute
+  '\u0384': '\u0301', // greek tonos ΄ -> combining acute
+  '\u02CB': '\u0300', // modifier letter grave ˋ -> combining grave
+  '\u0060': '\u0300', // spacing grave ` -> combining grave (when inside Vietnamese syllable)
+  '\u02DC': '\u0303', // small tilde ˜ -> combining tilde
+};
+
+/**
+ * Normalizes Vietnamese text to clean precomposed Unicode NFC and repairs common PDF/Word
+ * extraction defects where combining tone marks or spacing accents split a Vietnamese word apart
+ * (e.g. "că ́ t" -> "cắt", "muô ́ n" -> "muốn", "lô ̀ ng" -> "lồng", "nă ́ m" -> "nắm").
+ */
+export function normalizeVietnameseUnicode(input: string): string {
+  if (!input) return '';
+
+  let s = input;
+
+  // 1. Reorder inverted combining marks (tone before breve/circumflex/horn, e.g. a + \u0301 + \u0306 -> a + \u0306 + \u0301)
+  s = s.replace(/([\u0300\u0301\u0303\u0309\u0323])([\u0302\u0306\u031B])/g, '$2$1');
+
+  // 2. Remove accidental spaces before Unicode combining diacritical marks (e.g. "că \u0301t" -> "că\u0301t")
+  s = s.replace(
+    new RegExp(`([${VIET_VOWEL_CLASS}])[\u0020\u00A0]+([\u0300-\u036f]+)`, 'g'),
+    '$1$2'
+  );
+
+  // 3. Convert PDF-extracted spacing accents (´, ˊ, ˋ, ˜) after a Vietnamese vowel into combining marks,
+  //    and re-attach a detached vowel-less coda consonant (c, ch, m, n, ng, nh, p, t) split by PDF spacing.
+  s = s.replace(
+    new RegExp(
+      `([${VIET_VOWEL_CLASS}])[\u0020\u00A0]*([\u00B4\u02CA\u0384\u02CB\u02DC])(?:[\u0020\u00A0]+((?:ch|ng|nh|[cmnpt])(?=$|[\\s,.;:!?()\\[\\]"'”’…—–\\-])))?`,
+      'g'
+    ),
+    (_m, vowel: string, mark: string, coda?: string) => {
+      const combining = SPACING_TONE_MAP[mark] || mark;
+      return `${vowel}${combining}${coda || ''}`;
+    }
+  );
+
+  // 4. Handle backtick (`) used as grave accent inside Vietnamese syllables (e.g. "lô ` ng" or "lô`ng")
+  //    Restricted strictly to modified vowels (ăâêôơư) or vowel + detached coda so code/quotes stay safe.
+  s = s.replace(
+    new RegExp(
+      `([${VIET_MODIFIED_VOWEL_CLASS}])[\u0020\u00A0]*\u0060(?:[\u0020\u00A0]+((?:ch|ng|nh|[cmnpt])(?=$|[\\s,.;:!?()\\[\\]"'”’…—–\\-])))?`,
+      'g'
+    ),
+    (_m, vowel: string, coda?: string) => `${vowel}\u0300${coda || ''}`
+  );
+  s = s.replace(
+    new RegExp(
+      `([${VIET_VOWEL_CLASS}])[\u0020\u00A0]*\u0060[\u0020\u00A0]*((?:ch|ng|nh|[cmnpt])(?=$|[\\s,.;:!?()\\[\\]"'”’…—–\\-]))`,
+      'g'
+    ),
+    (_m, vowel: string, coda: string) => `${vowel}\u0300${coda}`
+  );
+
+  // 5. Re-attach a vowel-less coda consonant split by space immediately after a combining tone mark
+  //    (e.g. "că\u0301 t" -> "că\u0301t", "lô\u0300 ng" -> "lô\u0300ng"; preserves real words like "có nhà"!)
+  s = s.replace(
+    new RegExp(
+      `([${VIET_VOWEL_CLASS}][\u0300-\u036f]+)[\u0020\u00A0]+((?:ch|ng|nh|[cmnpt])(?=$|[\\s,.;:!?()\\[\\]"'”’…—–\\-]))`,
+      'g'
+    ),
+    '$1$2'
+  );
+
+  // 6. Final precomposed Unicode NFC normalization so every double-diacritic Vietnamese vowel is a single crisp glyph
+  return s.normalize('NFC');
+}
+
 /**
  * Formats exam text (with @@MATHSLOTn@@ placeholders already extracted) into semantic,
  * real-exam HTML supporting bordered data tables, styled poetry blocks, headings, and crisp paragraphs.
@@ -434,7 +508,7 @@ export function looksLikePoetryBlock(lines: string[]): boolean {
 export function formatRichExamHtml(textWithMathSlots: string): string {
   if (!textWithMathSlots) return '';
 
-  const normalized = textWithMathSlots.replace(/\r\n/g, '\n');
+  const normalized = normalizeVietnameseUnicode(textWithMathSlots).replace(/\r\n/g, '\n');
 
   // Step 1: Extract explicit [POEM]...[/POEM] blocks first so their inner lines stay pure
   const blockSlots: string[] = [];
