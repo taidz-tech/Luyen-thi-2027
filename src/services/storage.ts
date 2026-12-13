@@ -906,21 +906,91 @@ export const StorageService = {
   },
 
   /**
+   * Returns live counts comparing local custom Admin items vs items already live on Firebase Cloud.
+   */
+  getSyncInventoryCounts(): {
+    localCustomExams: number;
+    localCustomDocs: number;
+    cloudExams: number;
+    cloudDocs: number;
+    pendingExams: number;
+    pendingDocs: number;
+  } {
+    const seedExamIds = new Set(INITIAL_EXAMS.map((e) => e.id));
+    const seedDocIds = new Set(INITIAL_DOCUMENTS.map((d) => d.id));
+    const cloudExamIds = new Set(cloudExamsCache.map((e) => e.id));
+    const cloudDocIds = new Set(cloudDocumentsCache.map((d) => d.id));
+
+    const customExams = this.getExams().filter((e) => !seedExamIds.has(e.id));
+    const customDocs = this.getDocuments().filter((d) => !seedDocIds.has(d.id));
+
+    return {
+      localCustomExams: customExams.length,
+      localCustomDocs: customDocs.length,
+      cloudExams: cloudExamsCache.length,
+      cloudDocs: cloudDocumentsCache.length,
+      pendingExams: customExams.filter((e) => !cloudExamIds.has(e.id)).length,
+      pendingDocs: customDocs.filter((d) => !cloudDocIds.has(d.id)).length,
+    };
+  },
+
+  /**
+   * Force-pulls latest public exams & 3D E-Books from Firebase Cloud right now (works on Render & any device).
+   */
+  async refreshFromCloudNow(): Promise<{ cloudExams: number; cloudDocs: number }> {
+    const { exams, documents } = await CloudSyncService.fetchCloudCatalogNow();
+    this.mergeCloudExams(exams);
+    this.mergeCloudDocuments(documents);
+    return { cloudExams: exams.length, cloudDocs: documents.length };
+  },
+
+  /**
    * Migrates ALL existing locally-saved admin exams and 3D E-Books (including IndexedDB PDF blobs)
-   * up into Firebase Firestore so every student account on every device sees them immediately.
+   * up into Firebase Firestore so every student account on Render / any device sees them immediately.
+   * Waits for IndexedDB hydration first and isolates errors per item so one oversized file never blocks the rest.
    */
   async syncAllLocalAdminDataToCloud(
-    onProgress?: (msg: string) => void
-  ): Promise<{ examsSynced: number; docsSynced: number; skippedSeed: number }> {
+    onProgress?: (msg: string) => void,
+    options?: { forceResyncAll?: boolean }
+  ): Promise<{
+    examsSynced: number;
+    docsSynced: number;
+    skippedSeed: number;
+    failedItems: Array<{ title: string; reason: string }>;
+    totalCloudExams: number;
+    totalCloudDocs: number;
+  }> {
     const status = CloudSyncService.getCloudAuthStatus();
     if (!status.isCloudAdmin) {
       throw new Error('Vui lòng đăng nhập bằng tài khoản Google Quản Trị Viên trước khi đồng bộ.');
+    }
+
+    onProgress?.('Đang đọc toàn bộ dữ liệu đề thi & sách 3D trên máy...');
+
+    // 1. Always await IndexedDB hydration first so startup race conditions NEVER skip local books/exams!
+    try {
+      const [idbExams, idbDocs] = await Promise.all([
+        IndexedDbStorage.getAllExams(),
+        IndexedDbStorage.getAllDocuments(),
+      ]);
+      if (idbExams && idbExams.length > 0) indexedDbExamsCache = idbExams;
+      if (idbDocs && idbDocs.length > 0) indexedDbDocumentsCache = idbDocs;
+    } catch (e) {
+      console.warn('IndexedDB pre-sync hydration notice:', e);
+    }
+
+    // 2. Pull fresh cloud catalog IDs before diffing
+    try {
+      await this.refreshFromCloudNow();
+    } catch (e) {
+      console.warn('Pre-sync cloud catalog refresh notice:', e);
     }
 
     const seedExamIds = new Set(INITIAL_EXAMS.map((e) => e.id));
     const seedDocIds = new Set(INITIAL_DOCUMENTS.map((d) => d.id));
     const cloudExamIds = new Set(cloudExamsCache.map((e) => e.id));
     const cloudDocIds = new Set(cloudDocumentsCache.map((d) => d.id));
+    const forceAll = Boolean(options?.forceResyncAll);
 
     const allExams = this.getExams();
     const allDocs = this.getDocuments();
@@ -928,37 +998,174 @@ export const StorageService = {
     let examsSynced = 0;
     let docsSynced = 0;
     let skippedSeed = 0;
+    const failedItems: Array<{ title: string; reason: string }> = [];
 
-    // Sync custom exams (and any modified exams not yet in cloud)
-    const examsToSync = allExams.filter((e) => !seedExamIds.has(e.id) || !cloudExamIds.has(e.id));
+    // 3. Sync custom exams with per-item resilience
+    const examsToSync = allExams.filter((e) => {
+      if (seedExamIds.has(e.id)) {
+        skippedSeed++;
+        return false;
+      }
+      return forceAll || !cloudExamIds.has(e.id);
+    });
+
     for (let i = 0; i < examsToSync.length; i++) {
       const exam = examsToSync[i];
-      if (seedExamIds.has(exam.id)) {
-        skippedSeed++;
-        continue;
-      }
       onProgress?.(`Đang đồng bộ đề thi (${i + 1}/${examsToSync.length}): ${exam.title}`);
-      const res = await CloudSyncService.publishExamToCloud(exam);
-      if (res.synced) examsSynced++;
+      try {
+        const res = await CloudSyncService.publishExamToCloud(exam);
+        if (res.synced) examsSynced++;
+      } catch (err: any) {
+        console.warn(`Sync exam failed (${exam.title}):`, err);
+        failedItems.push({
+          title: `Đề thi: ${exam.title}`,
+          reason: err?.message || 'Lỗi ghi Firestore',
+        });
+      }
     }
 
-    // Sync custom 3D E-Books (including their native PDF Blob from IndexedDB!)
-    const docsToSync = allDocs.filter((d) => !seedDocIds.has(d.id) && !cloudDocIds.has(d.id));
+    // 4. Sync custom 3D E-Books (including native PDF Blob from IndexedDB!) with per-item resilience
+    const docsToSync = allDocs.filter((d) => {
+      if (seedDocIds.has(d.id)) return false;
+      return forceAll || !cloudDocIds.has(d.id);
+    });
+
     for (let i = 0; i < docsToSync.length; i++) {
       const docItem = docsToSync[i];
       onProgress?.(`Đang đồng bộ sách 3D (${i + 1}/${docsToSync.length}): ${docItem.title}`);
-      let pdfBlob: Blob | null = null;
-      if (docItem.fileType === 'pdf') {
-        pdfBlob = await IndexedDbStorage.getPdfBlob(docItem.id);
+      try {
+        let pdfBlob: Blob | null = null;
+        if (docItem.fileType === 'pdf') {
+          pdfBlob = await IndexedDbStorage.getPdfBlob(docItem.id);
+        }
+        const res = await CloudSyncService.publishDocumentToCloud(docItem, pdfBlob, (_pct, label) => {
+          onProgress?.(`${docItem.title}: ${label}`);
+        });
+        if (res.synced) docsSynced++;
+      } catch (err: any) {
+        console.warn(`Sync 3D E-Book failed (${docItem.title}):`, err);
+        failedItems.push({
+          title: `Sách 3D: ${docItem.title}`,
+          reason: err?.message || 'Lỗi ghi Firestore',
+        });
       }
-      const res = await CloudSyncService.publishDocumentToCloud(docItem, pdfBlob, (_pct, label) => {
-        onProgress?.(`${docItem.title}: ${label}`);
-      });
-      if (res.synced) docsSynced++;
     }
 
-    onProgress?.(`Hoàn tất đồng bộ đám mây (${examsSynced} đề thi, ${docsSynced} sách 3D).`);
-    return { examsSynced, docsSynced, skippedSeed };
+    // 5. Refresh live cloud counts so Admin UI updates immediately
+    let totalCloudExams = cloudExamsCache.length;
+    let totalCloudDocs = cloudDocumentsCache.length;
+    try {
+      const refreshed = await this.refreshFromCloudNow();
+      totalCloudExams = refreshed.cloudExams;
+      totalCloudDocs = refreshed.cloudDocs;
+    } catch {}
+
+    onProgress?.(
+      `Hoàn tất đồng bộ đám mây (${examsSynced} đề thi, ${docsSynced} sách 3D). Tổng trên đám mây: ${totalCloudExams} đề thi, ${totalCloudDocs} sách 3D.`
+    );
+    return { examsSynced, docsSynced, skippedSeed, failedItems, totalCloudExams, totalCloudDocs };
+  },
+
+  /**
+   * Exports all custom Admin exams & 3D E-Books (including PDF binaries from IndexedDB) into a portable JSON backup.
+   */
+  async exportFullBackupJson(): Promise<{ json: string; examCount: number; docCount: number }> {
+    try {
+      const [idbExams, idbDocs] = await Promise.all([
+        IndexedDbStorage.getAllExams(),
+        IndexedDbStorage.getAllDocuments(),
+      ]);
+      if (idbExams && idbExams.length > 0) indexedDbExamsCache = idbExams;
+      if (idbDocs && idbDocs.length > 0) indexedDbDocumentsCache = idbDocs;
+    } catch {}
+
+    const seedExamIds = new Set(INITIAL_EXAMS.map((e) => e.id));
+    const seedDocIds = new Set(INITIAL_DOCUMENTS.map((d) => d.id));
+    const customExams = this.getExams().filter((e) => !seedExamIds.has(e.id));
+    const customDocs = this.getDocuments().filter((d) => !seedDocIds.has(d.id));
+
+    const docsWithPdf: Array<{ doc: StudyDocument; pdfBase64?: string }> = [];
+    for (const d of customDocs) {
+      let pdfBase64: string | undefined;
+      if (d.fileType === 'pdf') {
+        const blob = await IndexedDbStorage.getPdfBlob(d.id);
+        if (blob && blob.size > 0) {
+          pdfBase64 = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => resolve('');
+            reader.readAsDataURL(blob);
+          });
+        }
+      }
+      docsWithPdf.push({ doc: d, pdfBase64: pdfBase64 || undefined });
+    }
+
+    const payload = {
+      version: 1,
+      exportedAt: Date.now(),
+      exams: customExams,
+      documents: docsWithPdf,
+      schedules: this.getExamSchedules(),
+    };
+
+    return {
+      json: JSON.stringify(payload),
+      examCount: customExams.length,
+      docCount: docsWithPdf.length,
+    };
+  },
+
+  /**
+   * Imports a portable JSON backup file cleanly into local storage + IndexedDB,
+   * and pushes to Firebase Cloud automatically if Admin Google Auth is active.
+   */
+  async importFullBackupJson(
+    rawJson: string,
+    onProgress?: (msg: string) => void
+  ): Promise<{ examsImported: number; docsImported: number; cloudSynced: boolean }> {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('File sao lưu không đúng định dạng JSON.');
+    }
+
+    const examsList: Exam[] = Array.isArray(parsed.exams) ? parsed.exams : [];
+    const docsList: Array<{ doc: StudyDocument; pdfBase64?: string }> = Array.isArray(parsed.documents)
+      ? parsed.documents
+      : [];
+
+    let examsImported = 0;
+    let docsImported = 0;
+
+    for (let i = 0; i < examsList.length; i++) {
+      const ex = examsList[i];
+      if (!ex || !ex.id || !ex.title) continue;
+      onProgress?.(`Đang khôi phục đề thi (${i + 1}/${examsList.length}): ${ex.title}`);
+      this.saveExam(ex);
+      examsImported++;
+    }
+
+    for (let i = 0; i < docsList.length; i++) {
+      const entry = docsList[i];
+      if (!entry?.doc?.id || !entry?.doc?.title) continue;
+      onProgress?.(`Đang khôi phục sách 3D (${i + 1}/${docsList.length}): ${entry.doc.title}`);
+      let pdfBlob: Blob | null = null;
+      if (entry.pdfBase64 && entry.pdfBase64.includes('base64,')) {
+        try {
+          const resp = await fetch(entry.pdfBase64);
+          pdfBlob = await resp.blob();
+        } catch {}
+      }
+      await this.saveDocument(entry.doc, pdfBlob);
+      docsImported++;
+    }
+
+    if (Array.isArray(parsed.schedules) && parsed.schedules.length > 0) {
+      this.saveExamSchedules(parsed.schedules);
+    }
+
+    const isCloudAdmin = CloudSyncService.getCloudAuthStatus().isCloudAdmin;
+    return { examsImported, docsImported, cloudSynced: isCloudAdmin };
   },
 
   getCurrentUser(): User | null {

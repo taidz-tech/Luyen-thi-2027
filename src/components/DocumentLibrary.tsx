@@ -3,10 +3,12 @@ import { StudyDocument, User, STANDARD_SUBJECTS, DocumentPage } from '../types';
 import { StorageService } from '../services/storage';
 import { CloudSyncService } from '../services/cloudSync';
 import { PdfRendererService } from '../services/pdfRenderer';
+import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
+import { FirebaseDomainHelpBanner } from './FirebaseDomainHelpBanner';
 import { EBookReaderModal } from './EBookReaderModal';
 import { 
   BookOpen, Search, Sparkles, Download, Eye, Plus, 
-  Trash2, Bookmark, FileText, CheckCircle2, 
+  Trash2, Bookmark, FileText, CheckCircle2, RefreshCw,
   Flame, Award, Layers, ChevronRight, X, Upload, FileUp, Clock, HardDrive, Check, Cloud
 } from 'lucide-react';
 
@@ -40,7 +42,9 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
   const [publishFeedback, setPublishFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [cloudSyncBanner, setCloudSyncBanner] = useState<string | null>(null);
+  const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
   const [isSyncingAll, setIsSyncingAll] = useState<boolean>(false);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState<boolean>(false);
 
   const [newTitle, setNewTitle] = useState<string>('');
   const [newSubject, setNewSubject] = useState<string>('Toán');
@@ -338,6 +342,7 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
 
   const handleSyncAllBooksToCloud = async () => {
     setIsSyncingAll(true);
+    setDomainAuthHelp(null);
     setCloudSyncBanner('Đang kết nối đám mây...');
     try {
       let status = CloudSyncService.getCloudAuthStatus();
@@ -351,14 +356,44 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
         return;
       }
       const res = await StorageService.syncAllLocalAdminDataToCloud((msg) => setCloudSyncBanner(msg));
-      setCloudSyncBanner(
-        `Đồng bộ thành công (${res.docsSynced} sách 3D, ${res.examsSynced} đề thi)! Tất cả thí sinh đã có thể đọc và làm bài.`
-      );
+      if (res.failedItems.length > 0) {
+        setCloudSyncBanner(
+          `Đã đồng bộ ${res.docsSynced} sách 3D, ${res.examsSynced} đề thi (Tổng trên Cloud: ${res.totalCloudDocs} sách, ${res.totalCloudExams} đề). Có ${res.failedItems.length} mục lỗi: ${res.failedItems[0].title}.`
+        );
+      } else {
+        setCloudSyncBanner(
+          `Đồng bộ thành công! Hiện có ${res.totalCloudDocs} sách 3D và ${res.totalCloudExams} đề thi trên Firebase Cloud — hiển thị ngay trên Render & toàn bộ tài khoản thí sinh.`
+        );
+      }
       refreshDocs();
     } catch (err: any) {
-      setCloudSyncBanner('Không thể đồng bộ đám mây: ' + (err?.message || 'Vui lòng thử lại.'));
+      const classified = classifyFirebaseAuthError(
+        err,
+        typeof window !== 'undefined' ? window.location.hostname : '',
+        CloudSyncService.getProjectId()
+      );
+      if (classified.needsAuthorizedDomain) {
+        setDomainAuthHelp(classified);
+        setCloudSyncBanner(null);
+      } else {
+        setCloudSyncBanner('Không thể đồng bộ đám mây: ' + classified.message);
+      }
     } finally {
       setIsSyncingAll(false);
+    }
+  };
+
+  const handleRefreshCloudDocs = async () => {
+    setIsRefreshingCloud(true);
+    setCloudSyncBanner('Đang tải sách 3D mới nhất từ Firebase Cloud...');
+    try {
+      const res = await StorageService.refreshFromCloudNow();
+      refreshDocs();
+      setCloudSyncBanner(`Đã tải mới từ đám mây: ${res.cloudDocs} sách 3D và ${res.cloudExams} đề thi.`);
+    } catch (err: any) {
+      setCloudSyncBanner('Không thể kết nối đám mây: ' + (err?.message || 'Vui lòng thử lại.'));
+    } finally {
+      setIsRefreshingCloud(false);
     }
   };
 
@@ -424,9 +459,25 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
                   className="px-4 py-2.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer transition disabled:opacity-60"
                 >
                   <Cloud className="w-4 h-4 text-sky-300" />
-                  <span>{isSyncingAll ? 'Đang đồng bộ đám mây...' : 'Đồng Bộ Sách 3D Lên Đám Mây Cho Thí Sinh'}</span>
+                  <span>{isSyncingAll ? 'Đang đồng bộ đám mây...' : 'Đẩy Sách 3D Lên Cloud (Render & Thí Sinh)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefreshCloudDocs}
+                  disabled={isRefreshingCloud}
+                  className="px-3.5 py-2.5 rounded-2xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                  <span>Tải Lại Từ Cloud</span>
                 </button>
               </div>
+              {domainAuthHelp && (
+                <FirebaseDomainHelpBanner
+                  hostname={domainAuthHelp.hostname}
+                  consoleUrl={domainAuthHelp.consoleUrl}
+                  onDismiss={() => setDomainAuthHelp(null)}
+                />
+              )}
               {cloudSyncBanner && (
                 <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between gap-2">
                   <span>{cloudSyncBanner}</span>

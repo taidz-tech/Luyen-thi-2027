@@ -24,16 +24,42 @@ import {
   isBootstrappedAdminEmail,
 } from './firebase';
 import { Exam, ExamAttempt, ExamScheduleItem, StudyDocument, User } from '../types';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   sanitizeFirestoreId,
   sliceBase64IntoChunks,
   reassembleBase64Chunks,
+  trimExamQuestionsToFirestoreBudget,
 } from '../utils/pdfChunkUtils';
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'gen-lang-client-0244611000';
 
 export interface CloudSyncStatus {
   firebaseUid: string | null;
   firebaseEmail: string | null;
   isCloudAdmin: boolean;
+}
+
+export interface CloudCatalogMetrics {
+  examsCount: number;
+  documentsCount: number;
+  connected: boolean;
+  lastSyncedAt: number | null;
+  lastError: string | null;
+}
+
+const cloudMetrics: CloudCatalogMetrics = {
+  examsCount: 0,
+  documentsCount: 0,
+  connected: false,
+  lastSyncedAt: null,
+  lastError: null,
+};
+
+function notifyCloudMetricsUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('vact_cloud_metrics_updated', { detail: { ...cloudMetrics } }));
+  }
 }
 
 /**
@@ -80,6 +106,14 @@ async function base64ToPdfBlob(base64: string): Promise<Blob> {
 }
 
 export const CloudSyncService = {
+  getProjectId(): string {
+    return FIREBASE_PROJECT_ID;
+  },
+
+  getCloudMetrics(): CloudCatalogMetrics {
+    return { ...cloudMetrics };
+  },
+
   getCloudAuthStatus(): CloudSyncStatus {
     const u = auth.currentUser;
     return {
@@ -181,10 +215,17 @@ export const CloudSyncService = {
           });
         });
         list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        cloudMetrics.examsCount = list.length;
+        cloudMetrics.connected = true;
+        cloudMetrics.lastSyncedAt = Date.now();
+        cloudMetrics.lastError = null;
+        notifyCloudMetricsUpdated();
         onUpdate(list);
       },
       (error) => {
         console.warn('Cloud exams subscription warning:', error?.message);
+        cloudMetrics.lastError = error?.message || 'Lỗi kết nối Firestore (exams)';
+        notifyCloudMetricsUpdated();
         try {
           handleFirestoreError(error, OperationType.LIST, path);
         } catch {
@@ -204,7 +245,8 @@ export const CloudSyncService = {
     const examPath = `exams/${examId}`;
     const docRef = doc(db, 'exams', examId);
 
-    const sanitizedQuestions = stripUndefinedDeep((exam.questions || []).slice(0, 150));
+    const rawQuestions = stripUndefinedDeep((exam.questions || []).slice(0, 150));
+    const { questions: sanitizedQuestions } = trimExamQuestionsToFirestoreBudget(rawQuestions);
     const category = ['thptqg', 'vact', 'hsg', 'practice_quiz'].includes(exam.category)
       ? exam.category
       : 'thptqg';
@@ -295,10 +337,17 @@ export const CloudSyncService = {
           });
         });
         list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        cloudMetrics.documentsCount = list.length;
+        cloudMetrics.connected = true;
+        cloudMetrics.lastSyncedAt = Date.now();
+        cloudMetrics.lastError = null;
+        notifyCloudMetricsUpdated();
         onUpdate(list);
       },
       (error) => {
         console.warn('Cloud documents subscription warning:', error?.message);
+        cloudMetrics.lastError = error?.message || 'Lỗi kết nối Firestore (documents)';
+        notifyCloudMetricsUpdated();
         try {
           handleFirestoreError(error, OperationType.LIST, path);
         } catch {
@@ -306,6 +355,69 @@ export const CloudSyncService = {
         }
       }
     );
+  },
+
+  /**
+   * Explicitly pulls latest public exams and 3D E-Books from Firestore right now
+   * (useful on Render or after Admin finishes pushing data from AI Studio).
+   */
+  async fetchCloudCatalogNow(): Promise<{ exams: Exam[]; documents: StudyDocument[] }> {
+    const [examsSnap, docsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'exams'), where('visibility', '==', 'public'), limit(120))),
+      getDocs(query(collection(db, 'documents'), where('visibility', '==', 'public'), limit(120))),
+    ]);
+
+    const exams: Exam[] = [];
+    examsSnap.forEach((docSnap) => {
+      const d = docSnap.data();
+      exams.push({
+        id: d.id || docSnap.id,
+        title: d.title || 'Đề Thi',
+        category: d.category || 'thptqg',
+        subject: d.subject || 'Toán',
+        examType: d.examType || 'practice',
+        timeMinutes: typeof d.timeMinutes === 'number' ? d.timeMinutes : 50,
+        totalPoints: typeof d.totalPoints === 'number' ? d.totalPoints : 10,
+        description: d.description || '',
+        questions: Array.isArray(d.questions) ? d.questions : [],
+        createdBy: d.createdBy || 'Quản Trị Viên',
+        createdAt: typeof d.createdAtMs === 'number' ? d.createdAtMs : Date.now(),
+      });
+    });
+    exams.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    const documents: StudyDocument[] = [];
+    docsSnap.forEach((docSnap) => {
+      const d = docSnap.data();
+      documents.push({
+        id: d.id || docSnap.id,
+        title: d.title || 'Tài Liệu Ôn Thi',
+        subject: d.subject || 'Toán',
+        category: d.category || 'ebook',
+        author: d.author || 'Quản Trị Viên',
+        description: d.description || '',
+        coverImageUrl: d.coverImageUrl || 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80',
+        fileType: d.fileType || 'pdf',
+        fileSizeMb: typeof d.fileSizeMb === 'number' ? d.fileSizeMb : 1,
+        totalPageCount: typeof d.totalPageCount === 'number' ? d.totalPageCount : 1,
+        totalPages: typeof d.totalPages === 'number' ? d.totalPages : (d.totalPageCount || 1),
+        outline: Array.isArray(d.outline) ? d.outline : [],
+        pages: Array.isArray(d.pages) ? d.pages : [],
+        readCount: typeof d.readCount === 'number' ? d.readCount : 1,
+        uploadedBy: d.uploadedBy || 'Quản Trị Viên',
+        createdAt: typeof d.createdAtMs === 'number' ? d.createdAtMs : Date.now(),
+      });
+    });
+    documents.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    cloudMetrics.examsCount = exams.length;
+    cloudMetrics.documentsCount = documents.length;
+    cloudMetrics.connected = true;
+    cloudMetrics.lastSyncedAt = Date.now();
+    cloudMetrics.lastError = null;
+    notifyCloudMetricsUpdated();
+
+    return { exams, documents };
   },
 
   async publishDocumentToCloud(
@@ -391,6 +503,12 @@ export const CloudSyncService = {
     try {
       onProgress?.(25, 'Đang lưu thông tin sách lên máy chủ đám mây...');
       const existingSnap = await getDoc(docRef);
+      const existingAlreadyHasAllChunks =
+        existingSnap.exists() &&
+        existingSnap.data()?.hasCloudPdf === true &&
+        existingSnap.data()?.pdfChunkCount === pdfChunks.length &&
+        pdfChunks.length > 0;
+
       if (existingSnap.exists()) {
         await updateDoc(docRef, {
           ...parentPayload,
@@ -404,8 +522,8 @@ export const CloudSyncService = {
         });
       }
 
-      // Upload PDF chunks in parallel batches of 3 for fast cloud sync
-      if (pdfChunks.length > 0) {
+      // Upload PDF chunks in parallel batches of 3 (preserving immutable createdAt if chunk already exists!)
+      if (pdfChunks.length > 0 && !existingAlreadyHasAllChunks) {
         const BATCH_CONCURRENCY = 3;
         for (let i = 0; i < pdfChunks.length; i += BATCH_CONCURRENCY) {
           const slice = pdfChunks.slice(i, i + BATCH_CONCURRENCY);
@@ -414,15 +532,28 @@ export const CloudSyncService = {
               const idx = i + offset;
               const chunkId = `chunk_${String(idx).padStart(4, '0')}`;
               const chunkRef = doc(db, 'documents', docId, 'pdfChunks', chunkId);
-              await setDoc(chunkRef, {
-                docId,
-                chunkIndex: idx,
-                totalChunks: pdfChunks.length,
-                data: chunkData,
-                visibility: 'public',
-                uploadedByUid: status.firebaseUid,
-                createdAt: serverTimestamp(),
-              });
+              const existingChunk = await getDoc(chunkRef);
+              if (existingChunk.exists()) {
+                await updateDoc(chunkRef, {
+                  docId,
+                  chunkIndex: idx,
+                  totalChunks: pdfChunks.length,
+                  data: chunkData,
+                  visibility: 'public',
+                  uploadedByUid: existingChunk.data()?.uploadedByUid || status.firebaseUid,
+                  createdAt: existingChunk.data()?.createdAt,
+                });
+              } else {
+                await setDoc(chunkRef, {
+                  docId,
+                  chunkIndex: idx,
+                  totalChunks: pdfChunks.length,
+                  data: chunkData,
+                  visibility: 'public',
+                  uploadedByUid: status.firebaseUid,
+                  createdAt: serverTimestamp(),
+                });
+              }
             })
           );
           const pct = Math.min(95, 25 + Math.round(((i + slice.length) / pdfChunks.length) * 70));

@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Exam, ExamAttempt, Question, User, RubricStep, ExamNotification, ExamCategory, AiProvider, AiTier } from '../types';
 import { StorageService } from '../services/storage';
 import { CloudSyncService } from '../services/cloudSync';
+import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
+import { FirebaseDomainHelpBanner } from './FirebaseDomainHelpBanner';
 import { MathText } from './MathText';
 import { MathDiagram } from './MathDiagram';
 import { VietnamBioClock } from './VietnamBioClock';
@@ -11,7 +13,7 @@ import {
   ShieldCheck, Upload, Sparkles, FileText, CheckCircle2, 
   Trash2, Plus, Brain, AlertTriangle, Eye, Clock, Users, BookOpen, Search, RefreshCw,
   Mail, Send, Bell, Check, Info, Award, FileCode, FileImage, X, Zap, Edit3, Image as ImageIcon, Wand2, Copy,
-  BarChart3, TrendingDown, TrendingUp, Target, Activity, CalendarCheck, Calendar, Key, Cpu, Cloud
+  BarChart3, TrendingDown, TrendingUp, Target, Activity, CalendarCheck, Calendar, Key, Cpu, Cloud, Download
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -93,15 +95,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [manageExamCategoryFilter, setManageExamCategoryFilter] = useState<'all' | ExamCategory>('all');
   const [confirmDeleteExamId, setConfirmDeleteExamId] = useState<string | null>(null);
 
-  // Firebase Cloud Sync for Admin -> Student visibility across all devices
+  // Firebase Cloud Sync for Admin -> Student & Render cross-device visibility
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
   const [cloudSyncMsg, setCloudSyncMsg] = useState<string | null>(null);
+  const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
   const [isCloudAdminLinked, setIsCloudAdminLinked] = useState<boolean>(
     () => CloudSyncService.getCloudAuthStatus().isCloudAdmin
   );
+  const [syncInventory, setSyncInventory] = useState(() => StorageService.getSyncInventoryCounts());
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const updateInventory = () => {
+      setSyncInventory(StorageService.getSyncInventoryCounts());
+      setIsCloudAdminLinked(CloudSyncService.getCloudAuthStatus().isCloudAdmin);
+    };
+    updateInventory();
+    window.addEventListener('vact_exams_updated', updateInventory);
+    window.addEventListener('vact_documents_updated', updateInventory);
+    window.addEventListener('vact_cloud_metrics_updated', updateInventory);
+    return () => {
+      window.removeEventListener('vact_exams_updated', updateInventory);
+      window.removeEventListener('vact_documents_updated', updateInventory);
+      window.removeEventListener('vact_cloud_metrics_updated', updateInventory);
+    };
+  }, []);
 
   const handleAdminCloudSync = async () => {
     setIsCloudSyncing(true);
+    setDomainAuthHelp(null);
     setCloudSyncMsg('Đang kiểm tra kết nối đám mây...');
     try {
       let status = CloudSyncService.getCloudAuthStatus();
@@ -118,14 +141,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const res = await StorageService.syncAllLocalAdminDataToCloud((msg) => {
         setCloudSyncMsg(msg);
       });
+      setSyncInventory(StorageService.getSyncInventoryCounts());
+      if (res.failedItems.length > 0) {
+        setCloudSyncMsg(
+          `Đã đẩy lên đám mây ${res.examsSynced} đề thi, ${res.docsSynced} sách 3D (Tổng trên Cloud: ${res.totalCloudExams} đề, ${res.totalCloudDocs} sách). Có ${res.failedItems.length} mục cần kiểm tra lại: ${res.failedItems[0].title} (${res.failedItems[0].reason}).`
+        );
+      } else {
+        setCloudSyncMsg(
+          `Đồng bộ thành công! Hiện có ${res.totalCloudExams} đề thi và ${res.totalCloudDocs} sách 3D đang trực tuyến trên Firebase Cloud (hiển thị ngay trên Render & toàn bộ tài khoản thí sinh).`
+        );
+      }
+      onExamsUpdated();
+    } catch (err: any) {
+      const classified = classifyFirebaseAuthError(
+        err,
+        typeof window !== 'undefined' ? window.location.hostname : '',
+        CloudSyncService.getProjectId()
+      );
+      if (classified.needsAuthorizedDomain) {
+        setDomainAuthHelp(classified);
+        setCloudSyncMsg(null);
+      } else {
+        setCloudSyncMsg('Lỗi đồng bộ đám mây: ' + classified.message);
+      }
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleRefreshFromCloud = async () => {
+    setIsRefreshingCloud(true);
+    setCloudSyncMsg('Đang tải dữ liệu mới nhất từ Firebase Cloud...');
+    try {
+      const res = await StorageService.refreshFromCloudNow();
+      setSyncInventory(StorageService.getSyncInventoryCounts());
       setCloudSyncMsg(
-        `Đã đồng bộ xong lên đám mây (${res.examsSynced} đề thi mới, ${res.docsSynced} sách 3D mới). Toàn bộ thí sinh đều đã nhìn thấy!`
+        `Đã tải mới từ đám mây: ${res.cloudExams} đề thi và ${res.cloudDocs} sách 3D đang hoạt động.`
       );
       onExamsUpdated();
     } catch (err: any) {
-      setCloudSyncMsg('Lỗi đồng bộ đám mây: ' + (err?.message || 'Vui lòng thử lại.'));
+      setCloudSyncMsg('Không thể tải dữ liệu từ đám mây: ' + (err?.message || 'Vui lòng kiểm tra kết nối mạng.'));
     } finally {
-      setIsCloudSyncing(false);
+      setIsRefreshingCloud(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setCloudSyncMsg('Đang đóng gói toàn bộ đề thi & sách 3D để sao lưu...');
+    try {
+      const res = await StorageService.exportFullBackupJson();
+      const blob = new Blob([res.json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `backup-luyenthi-2027-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setCloudSyncMsg(`Đã xuất file sao lưu gồm ${res.examCount} đề thi và ${res.docCount} sách 3D!`);
+    } catch (err: any) {
+      setCloudSyncMsg('Lỗi xuất file sao lưu: ' + (err?.message || 'Vui lòng thử lại.'));
+    }
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCloudSyncMsg('Đang đọc và khôi phục file sao lưu...');
+    try {
+      const text = await file.text();
+      const res = await StorageService.importFullBackupJson(text, (msg) => setCloudSyncMsg(msg));
+      setSyncInventory(StorageService.getSyncInventoryCounts());
+      setCloudSyncMsg(
+        res.cloudSynced
+          ? `Khôi phục & đồng bộ đám mây thành công ${res.examsImported} đề thi và ${res.docsImported} sách 3D!`
+          : `Đã khôi phục ${res.examsImported} đề thi và ${res.docsImported} sách 3D lên máy. Hãy bấm "Đồng Bộ Đề & Sách 3D" để đẩy lên đám mây cho thí sinh.`
+      );
+      onExamsUpdated();
+    } catch (err: any) {
+      setCloudSyncMsg('Lỗi nhập file sao lưu: ' + (err?.message || 'File không hợp lệ.'));
     }
   };
 
@@ -939,17 +1035,18 @@ D. I(-1; -2; -3)`);
       />
 
       {/* Admin Header */}
-      <div className="p-6 rounded-3xl bg-slate-900/90 border border-amber-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
-        <div className="flex items-center gap-3">
-          <div className="p-3 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/40">
+      <div className="p-6 rounded-3xl bg-slate-900/90 border border-amber-500/30 flex flex-col gap-4 shadow-xl">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="p-3 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/40 shrink-0">
             <ShieldCheck className="w-8 h-8" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-xl sm:text-2xl font-extrabold text-white">
                 Bảng Điều Khiển Quản Trị Viên (Admin)
               </h2>
-              <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
+              <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 whitespace-nowrap">
                 Chủ Sở Hữu Duy Nhất
               </span>
             </div>
@@ -959,7 +1056,7 @@ D. I(-1; -2; -3)`);
           </div>
         </div>
 
-        {/* Quick Top Actions: Attendance, Exam Calendar, Env Config */}
+        {/* Quick Top Actions: Attendance, Exam Calendar, Env Config, Cloud Sync & Backup */}
         <div className="flex items-center gap-2 flex-wrap">
           {onOpenAttendance && (
             <button
@@ -991,23 +1088,92 @@ D. I(-1; -2; -3)`);
           </button>
 
           <button
+            type="button"
             onClick={handleAdminCloudSync}
             disabled={isCloudSyncing}
             className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500/30 flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:opacity-60"
-            title="Đồng bộ tất cả đề thi và sách 3D lên đám mây để mọi tài khoản thí sinh đều thấy"
+            title="Đẩy toàn bộ đề thi và sách 3D lên Firebase Cloud để hiển thị tức thì trên Render & mọi tài khoản thí sinh"
           >
             <Cloud className="w-4 h-4 text-emerald-300" />
             <span>
               {isCloudSyncing
                 ? 'Đang đồng bộ đám mây...'
                 : isCloudAdminLinked
-                ? 'Đồng Bộ Đề & Sách 3D Cho Thí Sinh'
-                : 'Kết Nối Google & Đồng Bộ Cho Thí Sinh'}
+                ? 'Đẩy Lên Đám Mây (Render & Thí Sinh)'
+                : 'Kết Nối Google & Đồng Bộ Đám Mây'}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleRefreshFromCloud}
+            disabled={isRefreshingCloud}
+            className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+            title="Tải mới danh sách đề thi & sách 3D từ Firebase Cloud"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+            <span>Tải Từ Cloud</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
+            title="Xuất toàn bộ đề thi & sách 3D thành 1 file sao lưu .json"
+          >
+            <Download className="w-3.5 h-3.5 text-amber-400" />
+            <span>Xuất Sao Lưu</span>
+          </button>
+
+          <input
+            ref={backupFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportBackupFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => backupFileInputRef.current?.click()}
+            className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
+            title="Nhập file sao lưu .json để chuyển dữ liệu giữa AI Studio và Render"
+          >
+            <Upload className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Nhập Sao Lưu</span>
+          </button>
         </div>
+        </div>
+
+        {/* Live Cloud Sync Inventory Bar (shows exact count on Firebase Cloud vs local-only) */}
+        <div className="px-4 py-2.5 rounded-xl bg-slate-950/75 border border-slate-800 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+              <Cloud className="w-4 h-4" />
+              Đang trực tuyến trên Firebase Cloud (Render & Thí sinh thấy ngay):
+            </span>
+            <span className="font-mono font-bold text-white px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30">
+              {syncInventory.cloudExams} đề thi • {syncInventory.cloudDocs} sách 3D
+            </span>
+          </div>
+          {(syncInventory.pendingExams > 0 || syncInventory.pendingDocs > 0) && (
+            <span className="text-amber-300 font-semibold">
+              Còn {syncInventory.pendingExams} đề & {syncInventory.pendingDocs} sách mới trên máy này chưa đẩy lên Cloud — bấm &ldquo;Đẩy Lên Đám Mây&rdquo; để đồng bộ sang Render!
+            </span>
+          )}
+        </div>
+
+        {domainAuthHelp && (
+          <div>
+            <FirebaseDomainHelpBanner
+              hostname={domainAuthHelp.hostname}
+              consoleUrl={domainAuthHelp.consoleUrl}
+              onDismiss={() => setDomainAuthHelp(null)}
+            />
+          </div>
+        )}
+
         {cloudSyncMsg && (
-          <div className="mt-2 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between gap-2">
+          <div className="px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between gap-2">
             <span>{cloudSyncMsg}</span>
             <button
               type="button"
@@ -1020,7 +1186,7 @@ D. I(-1; -2; -3)`);
         )}
 
         {/* Tab Switcher */}
-        <div className="flex items-center gap-1.5 p-1 bg-slate-950/80 rounded-2xl border border-slate-800 w-full md:w-auto overflow-x-auto">
+        <div className="flex items-center gap-1.5 p-1.5 bg-slate-950/80 rounded-2xl border border-slate-800 w-full overflow-x-auto">
           <button
             onClick={() => setActiveTab('upload')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${

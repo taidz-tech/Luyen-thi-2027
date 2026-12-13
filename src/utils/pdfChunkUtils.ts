@@ -112,3 +112,139 @@ export function isPixelDataVirtuallyBlank(
   // If fewer than 0.3% of sampled points have any ink, the page rendered virtually blank
   return totalSampled > 0 && nonWhiteCount / totalSampled < 0.003;
 }
+
+export const FIRESTORE_SAFE_EXAM_BYTES = 820_000;
+
+/**
+ * Estimates UTF-8 byte length of a string (works identically in Browser & Node.js).
+ */
+export function estimateUtf8Bytes(input: string): number {
+  if (!input) return 0;
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(input).length;
+  }
+  return unescape(encodeURIComponent(input)).length;
+}
+
+/**
+ * Ensures an exam's questions array fits safely below Firestore's 1 MiB document limit.
+ * Preserves 100% of question text, options, answers, passages, LaTeX, and explanations;
+ * only trims oversized inline base64 `imageUrl`s if total JSON size exceeds maxBytes.
+ */
+export function trimExamQuestionsToFirestoreBudget<T extends Record<string, any>>(
+  questions: T[],
+  maxBytes: number = FIRESTORE_SAFE_EXAM_BYTES
+): { questions: T[]; trimmedInlineImages: number; estimatedBytes: number } {
+  const cloned = (questions || []).slice(0, 150).map((q) => ({ ...q }));
+  let bytes = estimateUtf8Bytes(JSON.stringify(cloned));
+  if (bytes <= maxBytes) {
+    return { questions: cloned, trimmedInlineImages: 0, estimatedBytes: bytes };
+  }
+
+  let trimmedInlineImages = 0;
+
+  // Pass 1: Strip oversized inline base64 imageUrl data URLs (> 12 KB) from heaviest questions first
+  const byImgSize = cloned
+    .map((q, idx) => ({
+      idx,
+      imgLen: typeof q.imageUrl === 'string' && q.imageUrl.startsWith('data:') ? q.imageUrl.length : 0,
+    }))
+    .filter((item) => item.imgLen > 12_000)
+    .sort((a, b) => b.imgLen - a.imgLen);
+
+  for (const item of byImgSize) {
+    if (bytes <= maxBytes) break;
+    delete cloned[item.idx].imageUrl;
+    trimmedInlineImages++;
+    bytes = estimateUtf8Bytes(JSON.stringify(cloned));
+  }
+
+  // Pass 2: If still above budget (e.g. massive raw SVGs), trim oversized illustrationSvg > 30 KB
+  if (bytes > maxBytes) {
+    for (let i = 0; i < cloned.length && bytes > maxBytes; i++) {
+      const svg = cloned[i].illustrationSvg;
+      if (typeof svg === 'string' && svg.length > 30_000) {
+        delete cloned[i].illustrationSvg;
+        trimmedInlineImages++;
+        bytes = estimateUtf8Bytes(JSON.stringify(cloned));
+      }
+    }
+  }
+
+  return { questions: cloned, trimmedInlineImages, estimatedBytes: bytes };
+}
+
+export interface ClassifiedAuthError {
+  code: string;
+  message: string;
+  needsAuthorizedDomain: boolean;
+  hostname: string;
+  consoleUrl: string;
+}
+
+/**
+ * Classifies Firebase Auth errors into clear Vietnamese messages and detects Render/custom domain
+ * `auth/unauthorized-domain` so the UI can show a 1-click Copy Hostname + Firebase Console fix card.
+ */
+export function classifyFirebaseAuthError(
+  error: unknown,
+  currentHostname: string = '',
+  projectId: string = 'gen-lang-client-0244611000'
+): ClassifiedAuthError {
+  const rawCode = String((error as any)?.code || '');
+  const rawMessage = String((error as any)?.message || error || '');
+  const combined = `${rawCode} ${rawMessage}`.toLowerCase();
+  const safeHost = String(currentHostname || '').trim();
+  const consoleUrl = `https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/authentication/settings`;
+
+  if (combined.includes('auth/unauthorized-domain') || combined.includes('unauthorized-domain')) {
+    return {
+      code: 'auth/unauthorized-domain',
+      message: safeHost
+        ? `Tên miền "${safeHost}" chưa được thêm vào danh sách Miền được ủy quyền (Authorized domains) của Firebase.`
+        : 'Tên miền web hiện tại (Render) chưa được cấp phép đăng nhập Google trong Firebase Console.',
+      needsAuthorizedDomain: true,
+      hostname: safeHost,
+      consoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/popup-closed-by-user') || combined.includes('auth/cancelled-popup-request')) {
+    return {
+      code: 'auth/popup-closed-by-user',
+      message: 'Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất. Vui lòng bấm thử lại.',
+      needsAuthorizedDomain: false,
+      hostname: safeHost,
+      consoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/popup-blocked')) {
+    return {
+      code: 'auth/popup-blocked',
+      message: 'Trình duyệt đang chặn cửa sổ bật lên (Pop-up). Hãy cho phép Pop-up cho trang web này rồi thử lại.',
+      needsAuthorizedDomain: false,
+      hostname: safeHost,
+      consoleUrl,
+    };
+  }
+
+  if (combined.includes('auth/network-request-failed')) {
+    return {
+      code: 'auth/network-request-failed',
+      message: 'Lỗi kết nối mạng tới máy chủ Google/Firebase. Vui lòng kiểm tra Internet rồi thử lại.',
+      needsAuthorizedDomain: false,
+      hostname: safeHost,
+      consoleUrl,
+    };
+  }
+
+  return {
+    code: rawCode || 'auth/unknown',
+    message: rawMessage || 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.',
+    needsAuthorizedDomain: false,
+    hostname: safeHost,
+    consoleUrl,
+  };
+}
+

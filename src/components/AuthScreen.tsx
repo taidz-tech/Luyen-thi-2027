@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { StorageService } from '../services/storage';
 import { CloudSyncService } from '../services/cloudSync';
+import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
+import { FirebaseDomainHelpBanner } from './FirebaseDomainHelpBanner';
 import { User } from '../types';
 import { GraduationCap, Lock, Mail, User as UserIcon, School, Sparkles, ArrowRight, CheckCircle2, AlertCircle, Shield, Cloud } from 'lucide-react';
 
@@ -19,11 +21,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
 
   const [error, setError] = useState<string | null>(null);
+  const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [googleLoading, setGoogleLoading] = useState(false);
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    setDomainAuthHelp(null);
     setGoogleLoading(true);
     try {
       const cloudUser = await CloudSyncService.signInWithGoogle();
@@ -35,11 +39,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
       );
       setTimeout(() => onSuccess(cloudUser), 350);
     } catch (err: any) {
-      const msg = String(err?.message || '');
-      if (msg.includes('popup-closed-by-user')) {
-        setError('Bạn đã đóng cửa sổ đăng nhập Google. Vui lòng thử lại.');
+      const classified = classifyFirebaseAuthError(
+        err,
+        typeof window !== 'undefined' ? window.location.hostname : '',
+        CloudSyncService.getProjectId()
+      );
+      if (classified.needsAuthorizedDomain) {
+        setDomainAuthHelp(classified);
       } else {
-        setError('Không thể đăng nhập bằng Google lúc này: ' + (msg || 'Vui lòng thử lại.'));
+        setError(classified.message);
       }
     } finally {
       setGoogleLoading(false);
@@ -147,6 +155,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
             <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs sm:text-sm flex items-start gap-2.5 animate-in fade-in">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {domainAuthHelp && (
+            <div className="mb-4 animate-in fade-in">
+              <FirebaseDomainHelpBanner
+                hostname={domainAuthHelp.hostname}
+                consoleUrl={domainAuthHelp.consoleUrl}
+                onDismiss={() => setDomainAuthHelp(null)}
+              />
             </div>
           )}
 

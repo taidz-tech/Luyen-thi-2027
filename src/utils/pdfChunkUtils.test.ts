@@ -6,6 +6,8 @@ import {
   reassembleBase64Chunks,
   computeSafePdfScale,
   isPixelDataVirtuallyBlank,
+  trimExamQuestionsToFirestoreBudget,
+  classifyFirebaseAuthError,
 } from './pdfChunkUtils.ts';
 
 test('sanitizeFirestoreId guarantees valid Firestore ID pattern and length', () => {
@@ -58,3 +60,40 @@ test('isPixelDataVirtuallyBlank distinguishes solid white failed renders from re
   }
   assert.equal(isPixelDataVirtuallyBlank(withText, w, h), false);
 });
+
+test('trimExamQuestionsToFirestoreBudget preserves all questions while stripping oversized base64 images over budget', () => {
+  const bigBase64 = 'data:image/png;base64,' + 'A'.repeat(450_000);
+  const questions = [
+    { id: 'q1', prompt: 'Câu 1: Tính $x^2 + 1$', imageUrl: bigBase64 },
+    { id: 'q2', prompt: 'Câu 2: Giải phương trình', imageUrl: bigBase64 },
+    { id: 'q3', prompt: 'Câu 3: Không có ảnh' },
+  ];
+  const result = trimExamQuestionsToFirestoreBudget(questions, 500_000);
+  assert.equal(result.questions.length, 3);
+  assert.ok(result.trimmedInlineImages >= 1);
+  assert.ok(result.estimatedBytes <= 500_000);
+  assert.equal(result.questions[0].prompt, 'Câu 1: Tính $x^2 + 1$');
+  assert.equal(result.questions[2].prompt, 'Câu 3: Không có ảnh');
+});
+
+test('classifyFirebaseAuthError detects Render auth/unauthorized-domain with exact console URL', () => {
+  const classified = classifyFirebaseAuthError(
+    { code: 'auth/unauthorized-domain', message: 'Firebase: Error (auth/unauthorized-domain).' },
+    'luyenthi-2027.onrender.com',
+    'gen-lang-client-0244611000'
+  );
+  assert.equal(classified.needsAuthorizedDomain, true);
+  assert.equal(classified.hostname, 'luyenthi-2027.onrender.com');
+  assert.equal(
+    classified.consoleUrl,
+    'https://console.firebase.google.com/project/gen-lang-client-0244611000/authentication/settings'
+  );
+
+  const popupClosed = classifyFirebaseAuthError(
+    new Error('Firebase: Error (auth/popup-closed-by-user).'),
+    'luyenthi-2027.onrender.com'
+  );
+  assert.equal(popupClosed.needsAuthorizedDomain, false);
+  assert.equal(popupClosed.code, 'auth/popup-closed-by-user');
+});
+
