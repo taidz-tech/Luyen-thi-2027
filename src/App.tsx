@@ -7,7 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { User, Exam, ExamAttempt, StudentAnswerValue, ExamNotification } from './types';
 import { StorageService } from './services/storage';
-import { auth, isBootstrappedAdminEmail } from './services/firebase';
+import { auth, isBootstrappedAdminEmail, PRIMARY_ADMIN_EMAIL, PRIMARY_RENDER_DOMAIN } from './services/firebase';
 import { CloudSyncService } from './services/cloudSync';
 import { classifyFirebaseAuthError, ClassifiedAuthError } from './utils/pdfChunkUtils';
 import { ParticlesBackground } from './components/ParticlesBackground';
@@ -89,9 +89,9 @@ export default function App() {
       console.warn('Initial cloud catalog pull notice:', err);
     });
 
-    // Listen for Firebase Google Auth state -> automatically restore verified Student / Admin session across reloads
+    // Listen for Firebase Auth state -> strictly preserve single-Admin (nguyenthetai0309@gmail.com) session across reloads
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
+      if (fbUser && fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
         try {
           const syncedUser = await CloudSyncService.syncVerifiedUserProfileToFirestore(fbUser);
           StorageService.setCloudUserSession(syncedUser);
@@ -100,20 +100,21 @@ export default function App() {
           console.warn('Cloud session restore notice:', err);
         }
 
-        if (fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
-          CloudSyncService.fetchCloudUsersForAdmin()
-            .then((cloudUsers) => StorageService.mergeCloudUsers(cloudUsers))
-            .catch(() => {});
+        CloudSyncService.fetchCloudUsersForAdmin()
+          .then((cloudUsers) => StorageService.mergeCloudUsers(cloudUsers))
+          .catch(() => {});
 
-          if (autoMigratedUidRef.current !== fbUser.uid) {
-            autoMigratedUidRef.current = fbUser.uid;
-            StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
-              console.warn('Auto cloud sync notice:', err);
-            });
-          }
+        if (autoMigratedUidRef.current !== fbUser.uid) {
+          autoMigratedUidRef.current = fbUser.uid;
+          StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
+            console.warn('Auto cloud sync notice:', err);
+          });
         }
       } else {
-        // Stay cleanly in Guest Student mode when signed out
+        if (fbUser) {
+          void CloudSyncService.signOutCloud();
+        }
+        // All students & visitors stay cleanly in zero-login Guest Mode and see 100% of Cloud-synced exams & 3D E-Books
         const guest = StorageService.getOrCreateGuestUser();
         StorageService.setCurrentUser(guest);
         setCurrentUser(guest);
@@ -144,21 +145,33 @@ export default function App() {
     setGoogleAuthLoading(true);
     try {
       const cloudUser = await CloudSyncService.signInWithGoogle();
+      if (cloudUser.role !== 'admin') {
+        await CloudSyncService.signOutCloud();
+        const guest = StorageService.getOrCreateGuestUser();
+        StorageService.setCurrentUser(guest);
+        setCurrentUser(guest);
+        setAuthToast({
+          type: 'error',
+          text: `Cổng đăng nhập này dành riêng cho Quản Trị Viên (${PRIMARY_ADMIN_EMAIL}). Thí sinh không cần đăng nhập — bạn đã có thể làm mọi đề thi và đọc toàn bộ sách 3D ngay!`,
+        });
+        return;
+      }
       StorageService.setCloudUserSession(cloudUser);
       setCurrentUser(cloudUser);
       refreshData();
       setAuthToast({
         type: 'success',
-        text:
-          cloudUser.role === 'admin'
-            ? `Xin chào Quản Trị Viên ${cloudUser.name}! Mọi đề thi & sách 3D đã tự động bật đồng bộ Đám Mây.`
-            : `Đăng nhập Google thành công (${cloudUser.name}) — điểm thi & xếp hạng của bạn sẽ tự đồng bộ trên mọi thiết bị!`,
+        text: `Đã kết nối Quản Trị Đám Mây (${PRIMARY_ADMIN_EMAIL})! Chỉ cần đăng nhập 1 lần — mọi đề thi & sách 3D tự đồng bộ tới toàn bộ thí sinh & mọi thiết bị.`,
       });
-      window.setTimeout(() => setAuthToast(null), 5000);
+      window.setTimeout(() => setAuthToast(null), 6000);
     } catch (err: any) {
+      const host =
+        typeof window !== 'undefined' && window.location.hostname
+          ? window.location.hostname
+          : PRIMARY_RENDER_DOMAIN;
       const classified = classifyFirebaseAuthError(
         err,
-        typeof window !== 'undefined' ? window.location.hostname : '',
+        host,
         CloudSyncService.getProjectId()
       );
       if (classified.needsAuthorizedDomain) {

@@ -34,10 +34,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdminEmail() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'tongthienminh28@gmail.com' ||
-        request.auth.token.email == 'nguyenthetai0309@gmail.com'
-      );
+      return isVerifiedUser() && request.auth.token.email == 'nguyenthetai0309@gmail.com';
     }
 
     function isAdmin() {

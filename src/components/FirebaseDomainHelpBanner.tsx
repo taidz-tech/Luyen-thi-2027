@@ -150,13 +150,13 @@ export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> =
       {/* 3 clear steps */}
       <ol className="list-decimal list-inside space-y-1 text-[11px] sm:text-xs text-amber-100/90 leading-relaxed pl-0.5">
         <li>
-          Bấm nút <strong className="text-white">Mở Cài Đặt Firebase</strong> bên dưới (đăng nhập bằng Gmail quản trị của bạn).
+          Bấm nút <strong className="text-white">Mở Cài Đặt Firebase</strong> bên dưới (lưu ý mở đúng dự án đang nối với web: <code className="font-mono text-amber-300">{consoleUrl.match(/project\/([^/]+)/)?.[1] || 'gen-lang-client-0244611000'}</code>).
         </li>
         <li>
           Chọn tab <strong className="text-white">Miền được ủy quyền (Authorized domains)</strong> → bấm <strong className="text-white">Thêm miền (Add domain)</strong>.
         </li>
         <li>
-          Dán tên miền <code className="font-mono text-amber-300">{safeHost || 'ten-web.onrender.com'}</code> rồi bấm <strong className="text-white">Thêm (Add)</strong>, sau đó quay lại đây bấm F5 tải lại trang.
+          Dán tên miền <code className="font-mono text-amber-300">{safeHost || 'thptqg-vact-2027-academy.onrender.com'}</code> rồi bấm <strong className="text-white">Thêm (Add)</strong>, sau đó quay lại đây bấm F5 và đăng nhập 1 lần duy nhất bằng <strong className="text-white">nguyenthetai0309@gmail.com</strong>.
         </li>
       </ol>
 
@@ -171,7 +171,7 @@ export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> =
           <span>Mở Cài Đặt Firebase (Authorized Domains)</span>
         </a>
         <span className="text-[11px] text-amber-200/75">
-          Lưu ý: Thí sinh mở web Render có thể làm đề &amp; đọc sách 3D ngay mà KHÔNG cần đăng nhập. Thêm tên miền chỉ cần làm 1 lần nếu bạn muốn đăng nhập Quản Trị trực tiếp trên Render.
+          Lưu ý: Thí sinh mở <code className="font-mono">thptqg-vact-2027-academy.onrender.com</code> luôn làm đề &amp; đọc sách 3D ngay mà KHÔNG cần đăng nhập.
         </span>
       </div>
     </div>

@@ -4,8 +4,8 @@ import { CloudSyncService } from './cloudSync';
 import { sanitizeFirestoreId, buildGuestUser, sanitizeGuestProfile } from '../utils/pdfChunkUtils';
 
 export const DEFAULT_ADMIN_META = {
-  email: 'tongthienminh28@gmail.com',
-  name: 'Ban Khảo Thí (Quản Trị Viên)',
+  email: 'nguyenthetai0309@gmail.com',
+  name: 'Nguyễn Thế Tài (Quản Trị Viên)',
   school: 'Ban Khảo Thí Quốc Gia THPTQG & V-ACT 2027',
 };
 

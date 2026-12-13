@@ -26,9 +26,9 @@ import {
   OperationType,
   handleFirestoreError,
   isBootstrappedAdminEmail,
+  ACTIVE_FIREBASE_CONFIG,
 } from './firebase';
 import { Exam, ExamAttempt, ExamScheduleItem, StudyDocument, User } from '../types';
-import firebaseConfig from '../../firebase-applet-config.json';
 import {
   sanitizeFirestoreId,
   sliceBase64IntoChunks,
@@ -38,7 +38,7 @@ import {
   decodeUserProfileDisplay,
 } from '../utils/pdfChunkUtils';
 
-export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'gen-lang-client-0244611000';
+export const FIREBASE_PROJECT_ID = ACTIVE_FIREBASE_CONFIG.projectId || 'gen-lang-client-0244611000';
 
 export interface CloudSyncStatus {
   firebaseUid: string | null;

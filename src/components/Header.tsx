@@ -342,15 +342,15 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onGoogleSignIn}
                   disabled={googleAuthLoading}
-                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  title="Đăng nhập 1 chạm bằng Google (Quản trị viên hoặc đồng bộ điểm thi)"
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  title="Đăng nhập 1 lần dành riêng cho Quản Trị Viên (nguyenthetai0309@gmail.com) để tải đề & đồng bộ toàn cầu"
                 >
                   {googleAuthLoading ? (
-                    <RefreshCw className="w-3.5 h-3.5 text-sky-600 animate-spin" />
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
                   ) : (
-                    <Cloud className="w-3.5 h-3.5 text-sky-600" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
                   )}
-                  <span>{googleAuthLoading ? 'Đang kết nối...' : 'Đăng nhập Google'}</span>
+                  <span>{googleAuthLoading ? 'Đang kết nối...' : 'Quản Trị (Google)'}</span>
                 </button>
 
                 {showGuestProfilePopover && (
@@ -411,7 +411,7 @@ export const Header: React.FC<HeaderProps> = ({
                       Lưu Tên Thí Sinh
                     </button>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Thí sinh có thể làm mọi đề và đọc toàn bộ sách 3D ngay. Quản trị viên chỉ cần bấm <strong>Đăng nhập Google</strong> 1 chạm để quản lý &amp; đồng bộ Đám Mây.
+                      Thí sinh <strong>không cần đăng nhập</strong> vẫn làm được 100% đề thi &amp; đọc toàn bộ sách 3D. Nút <strong>Quản Trị (Google)</strong> dành riêng cho chủ web đăng nhập 1 lần để đồng bộ lên Đám Mây.
                     </p>
                   </form>
                 )}
