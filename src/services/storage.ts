@@ -1259,11 +1259,9 @@ export const StorageService = {
     return Array.from(merged.values());
   },
 
-  logout(): User {
+  logout(): void {
     void CloudSyncService.signOutCloud();
-    const guest = this.getOrCreateGuestUser();
-    this.setCurrentUser(guest);
-    return guest;
+    this.setCurrentUser(null);
   },
 
   getDeletedDocIds(): string[] {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sanitizeFirestoreId,
+  sanitizeFirestoreDatabaseId,
   sliceBase64IntoChunks,
   reassembleBase64Chunks,
   computeSafePdfScale,
@@ -20,6 +21,13 @@ test('sanitizeFirestoreId guarantees valid Firestore ID pattern and length', () 
   const longId = sanitizeFirestoreId('a'.repeat(200));
   assert.equal(longId.length, 128);
   assert.match(longId, /^[a-zA-Z0-9_-]+$/);
+});
+
+test('sanitizeFirestoreDatabaseId rejects accidental Google Analytics G-XXXX measurement IDs', () => {
+  assert.equal(sanitizeFirestoreDatabaseId('G-8KDHPS0QZF'), '(default)');
+  assert.equal(sanitizeFirestoreDatabaseId(''), '(default)');
+  assert.equal(sanitizeFirestoreDatabaseId('(default)'), '(default)');
+  assert.equal(sanitizeFirestoreDatabaseId('my-custom-db-1'), 'my-custom-db-1');
 });
 
 test('sliceBase64IntoChunks and reassembleBase64Chunks round-trip cleanly regardless of order', () => {
@@ -107,10 +115,14 @@ test('classifyFirebaseAuthError detects Render auth/unauthorized-domain and disa
 
   const popupClosed = classifyFirebaseAuthError(
     new Error('Firebase: Error (auth/popup-closed-by-user).'),
-    'luyenthi-2027.onrender.com'
+    'thptqg-vact-2027-academy.onrender.com'
   );
   assert.equal(popupClosed.needsAuthorizedDomain, false);
   assert.equal(popupClosed.code, 'auth/popup-closed-by-user');
+  assert.equal(
+    popupClosed.consoleUrl,
+    'https://console.firebase.google.com/project/luyen-127fc/authentication/settings'
+  );
 });
 
 test('encodeUserProfileDisplay and decodeUserProfileDisplay round-trip Vietnamese names and schools cleanly', () => {

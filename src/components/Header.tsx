@@ -16,19 +16,14 @@ import {
   Library,
   CalendarCheck,
   Cloud,
-  Edit3,
   History,
-  RefreshCw,
 } from 'lucide-react';
 
 interface HeaderProps {
   currentUser: User;
   currentView: 'exams' | 'admin' | 'my_history' | 'leaderboard' | 'documents';
   notifications: ExamNotification[];
-  googleAuthLoading?: boolean;
   onChangeView: (view: 'exams' | 'admin' | 'my_history' | 'leaderboard' | 'documents') => void;
-  onGoogleSignIn: () => void;
-  onUpdateGuestProfile: (name: string, school: string) => void;
   onLogout: () => void;
   onSelectExamById?: (examId: string) => void;
   onOpenKnowledgeGraph?: () => void;
@@ -41,10 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
   currentUser,
   currentView,
   notifications,
-  googleAuthLoading = false,
   onChangeView,
-  onGoogleSignIn,
-  onUpdateGuestProfile,
   onLogout,
   onSelectExamById,
   onOpenKnowledgeGraph,
@@ -53,24 +45,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAttendance,
 }) => {
   const isAdmin = currentUser.role === 'admin';
-  const isGuest = Boolean(currentUser.isGuest);
   const [showNotifPopover, setShowNotifPopover] = useState(false);
-  const [showGuestProfilePopover, setShowGuestProfilePopover] = useState(false);
-  const [draftName, setDraftName] = useState(currentUser.name);
-  const [draftSchool, setDraftSchool] = useState(currentUser.school);
-
-  const openGuestPopover = () => {
-    setDraftName(currentUser.name);
-    setDraftSchool(currentUser.school);
-    setShowNotifPopover(false);
-    setShowGuestProfilePopover((prev) => !prev);
-  };
-
-  const handleSaveGuestProfile = (e: React.FormEvent) => {
-    e.preventDefault();
-    onUpdateGuestProfile(draftName, draftSchool);
-    setShowGuestProfilePopover(false);
-  };
 
   return (
     <header className="sticky top-0 z-30 bg-slate-950/85 backdrop-blur-md border-b border-slate-800/80 px-4 sm:px-6 py-3 transition-all">
@@ -179,7 +154,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* Admin Dashboard button - ONLY for verified Google Admin */}
+          {/* Admin Dashboard button - ONLY for verified Admin */}
           {isAdmin && (
             <button
               type="button"
@@ -239,10 +214,7 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="relative">
             <button
               type="button"
-              onClick={() => {
-                setShowGuestProfilePopover(false);
-                setShowNotifPopover(!showNotifPopover);
-              }}
+              onClick={() => setShowNotifPopover(!showNotifPopover)}
               className="p-2 rounded-xl text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition-all relative cursor-pointer"
               title="Thông báo kỳ thi"
               aria-label="Thông báo kỳ thi"
@@ -317,132 +289,32 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Account Controls: Instant Guest Name Editor + 1-Click Google Sign-In */}
-          <div className="flex items-center gap-2 pl-2 border-l border-slate-800 relative">
-            {isGuest ? (
-              <>
-                <button
-                  type="button"
-                  onClick={openGuestPopover}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-left transition cursor-pointer flex items-center gap-2"
-                  title="Đổi nhanh Họ tên & Trường thí sinh (không cần mật khẩu)"
-                >
-                  <div className="hidden sm:block">
-                    <div className="text-xs font-bold text-slate-200 max-w-[120px] truncate">
-                      {currentUser.name}
-                    </div>
-                    <div className="text-[10px] text-slate-400 max-w-[120px] truncate">
-                      {currentUser.school}
-                    </div>
-                  </div>
-                  <Edit3 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onGoogleSignIn}
-                  disabled={googleAuthLoading}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  title="Đăng nhập 1 lần dành riêng cho Quản Trị Viên (nguyenthetai0309@gmail.com) để tải đề & đồng bộ toàn cầu"
-                >
-                  {googleAuthLoading ? (
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                  )}
-                  <span>{googleAuthLoading ? 'Đang kết nối...' : 'Quản Trị (Google)'}</span>
-                </button>
-
-                {showGuestProfilePopover && (
-                  <form
-                    onSubmit={handleSaveGuestProfile}
-                    className="absolute right-0 top-full mt-2 w-72 sm:w-80 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-4 z-50 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-3 pb-2 border-b border-slate-800">
-                      <span className="text-xs font-bold text-amber-300">
-                        Hồ Sơ Thí Sinh Nhanh
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowGuestProfilePopover(false)}
-                        className="text-[11px] text-slate-400 hover:text-white cursor-pointer shrink-0"
-                      >
-                        Đóng
-                      </button>
-                    </div>
-                    <div className="space-y-2.5">
-                      <div>
-                        <label
-                          htmlFor="guest-name-input"
-                          className="block text-[11px] font-medium text-slate-300 mb-1"
-                        >
-                          Họ và tên hiển thị trên bài thi
-                        </label>
-                        <input
-                          id="guest-name-input"
-                          type="text"
-                          value={draftName}
-                          onChange={(e) => setDraftName(e.target.value)}
-                          placeholder="Ví dụ: Nguyễn Văn An"
-                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-amber-400"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="guest-school-input"
-                          className="block text-[11px] font-medium text-slate-300 mb-1"
-                        >
-                          Trường THPT / Lớp
-                        </label>
-                        <input
-                          id="guest-school-input"
-                          type="text"
-                          value={draftSchool}
-                          onChange={(e) => setDraftSchool(e.target.value)}
-                          placeholder="Ví dụ: THPT Chuyên Lê Hồng Phong"
-                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-amber-400"
-                        />
-                      </div>
-                    </div>
-                    <button
-                      type="submit"
-                      className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer transition"
-                    >
-                      Lưu Tên Thí Sinh
-                    </button>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Thí sinh <strong>không cần đăng nhập</strong> vẫn làm được 100% đề thi &amp; đọc toàn bộ sách 3D. Nút <strong>Quản Trị (Google)</strong> dành riêng cho chủ web đăng nhập 1 lần để đồng bộ lên Đám Mây.
-                    </p>
-                  </form>
+          {/* Authenticated Personal Account Info + Logout */}
+          <div className="flex items-center gap-2 pl-2 border-l border-slate-800">
+            <div className="text-right hidden sm:block">
+              <div className="text-xs font-bold text-slate-200 flex items-center justify-end gap-1">
+                {isAdmin ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 )}
-              </>
-            ) : (
-              <>
-                <div className="text-right hidden sm:block">
-                  <div className="text-xs font-bold text-slate-200 flex items-center justify-end gap-1">
-                    {isAdmin ? (
-                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                    ) : (
-                      <Cloud className="w-3.5 h-3.5 text-emerald-400" />
-                    )}
-                    <span className="max-w-[140px] truncate">{currentUser.name}</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 truncate max-w-[150px]">
-                    {currentUser.school || (isAdmin ? 'Quản Trị Đám Mây' : 'Tài khoản Google')}
-                  </div>
-                </div>
+                <span className="max-w-[140px] truncate">{currentUser.name}</span>
+              </div>
+              <div className="text-[10px] text-slate-400 truncate max-w-[160px]">
+                {currentUser.email || currentUser.school}
+              </div>
+            </div>
 
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  className="p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/30 transition-all cursor-pointer"
-                  title="Đăng xuất Google"
-                  aria-label="Đăng xuất Google"
-                >
-                  <LogOut className="w-4 h-4" />
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-300 hover:text-rose-300 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+              title="Đăng xuất tài khoản"
+              aria-label="Đăng xuất tài khoản"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Đăng xuất</span>
+            </button>
           </div>
         </div>
       </div>

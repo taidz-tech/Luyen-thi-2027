@@ -20,6 +20,18 @@ export function sanitizeFirestoreId(rawId: string, fallbackPrefix = 'item'): str
 }
 
 /**
+ * Sanitizes a Firestore database ID from env/config.
+ * Rejects accidental Google Analytics measurement IDs (e.g. "G-8KDHPS0QZF") and defaults cleanly to "(default)".
+ */
+export function sanitizeFirestoreDatabaseId(rawDbId?: string | null): string {
+  const trimmed = String(rawDbId || '').trim();
+  if (!trimmed || trimmed === '(default)' || /^G-[A-Z0-9]{6,}$/i.test(trimmed)) {
+    return '(default)';
+  }
+  return trimmed;
+}
+
+/**
  * Slices a base64 PDF payload into bounded Firestore-safe chunks (< 650,000 chars each).
  */
 export function sliceBase64IntoChunks(
@@ -228,7 +240,7 @@ export function decodeUserProfileDisplay(
 export function classifyFirebaseAuthError(
   error: unknown,
   currentHostname: string = '',
-  projectId: string = 'gen-lang-client-0244611000'
+  projectId: string = 'luyen-127fc'
 ): ClassifiedAuthError {
   const rawCode = String((error as any)?.code || '');
   const rawMessage = String((error as any)?.message || error || '');

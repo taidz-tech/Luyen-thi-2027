@@ -1,12 +1,10 @@
 {
-  "projectId": "gen-lang-client-0244611000",
-  "appId": "1:479662605779:web:2a9e8cbce0b54989fc1b26",
-  "apiKey": "AIzaSyBkV7WbSveSNZnrCUHreeicOLO128vM3Pc",
-  "authDomain": "gen-lang-client-0244611000.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-luyenthi2027-47c6ae4f-b599-417a-ad50-0c867303a716",
-  "storageBucket": "gen-lang-client-0244611000.firebasestorage.app",
-  "messagingSenderId": "479662605779",
-  "measurementId": "",
-  "oAuthClientId": "479662605779-hkkosp0kcv1mjp99jgrpekgsvjn2l9t4.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "projectId": "luyen-127fc",
+  "appId": "1:417399213213:web:ce1c3063197c5206729874",
+  "apiKey": "AIzaSyBbAdaH0py4QPZqYg-JbdXTZaNfx1tALZ0",
+  "authDomain": "luyen-127fc.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "luyen-127fc.firebasestorage.app",
+  "messagingSenderId": "417399213213",
+  "measurementId": "G-8KDHPS0QZF"
 }

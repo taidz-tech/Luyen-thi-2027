@@ -213,17 +213,18 @@ service cloud.firestore {
     }
 
     // Users (Public Non-PII Profile + Private PII Subcollection)
+    // Supports both Google Sign-In and Email/Password student accounts; Admin role strictly requires verified Admin email
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isValidUserPublic(incoming(), userId)
         && isOwner(userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (incoming().role == 'user' || isAdmin());
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUserPublic(incoming(), userId)
         && incoming().uid == existing().uid
@@ -241,13 +242,13 @@ service cloud.firestore {
       match /private/{infoId} {
         allow get: if isValidId(userId) && isValidId(infoId) && (isOwner(userId) || isAdmin());
         allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(userId)
           && isValidId(infoId)
           && isValidUserPrivate(incoming(), userId)
           && isOwner(userId)
           && incoming().updatedAt == request.time;
-        allow update: if isVerifiedUser()
+        allow update: if isSignedIn()
           && isValidId(userId)
           && isValidId(infoId)
           && isValidUserPrivate(incoming(), userId)
@@ -263,7 +264,7 @@ service cloud.firestore {
       }
     }
 
-    // Shared Published Exams Catalog
+    // Shared Published Exams Catalog (Readable by all students & devices; Writable ONLY by verified Admin)
     match /exams/{examId} {
       allow get: if isValidId(examId) && (isAdmin() || (resource != null && existing().visibility == 'public'));
       allow list: if existing().visibility == 'public' || isAdmin();
@@ -285,7 +286,7 @@ service cloud.firestore {
       allow delete: if isValidId(examId) && isAdmin();
     }
 
-    // Shared 3D E-Book & Study Library
+    // Shared 3D E-Book & Study Library (Readable by all students & devices; Writable ONLY by verified Admin)
     match /documents/{docId} {
       allow get: if isValidId(docId) && (isAdmin() || (resource != null && existing().visibility == 'public'));
       allow list: if existing().visibility == 'public' || isAdmin();
@@ -304,7 +305,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() || (
-            isVerifiedUser()
+            isSignedIn()
             && incoming().diff(existing()).affectedKeys().hasOnly(['readCount', 'updatedAt'])
             && incoming().readCount == existing().readCount + 1
           )
@@ -359,7 +360,7 @@ service cloud.firestore {
       allow list: if existing().isPublicLeaderboard == true ||
         (isSignedIn() && existing().userId == request.auth.uid) ||
         isAdmin();
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(attemptId)
         && isValidAttempt(incoming(), attemptId)
         && incoming().userId == request.auth.uid
@@ -384,8 +385,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && isAdmin();
-      allow update: if isVerifiedUser()
-        && isValidId(scheduleId)
+      allow update: if isValidId(scheduleId)
         && isValidSchedule(incoming(), scheduleId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt

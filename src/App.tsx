@@ -7,11 +7,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { User, Exam, ExamAttempt, StudentAnswerValue, ExamNotification } from './types';
 import { StorageService } from './services/storage';
-import { auth, isBootstrappedAdminEmail, PRIMARY_ADMIN_EMAIL, PRIMARY_RENDER_DOMAIN } from './services/firebase';
+import { auth, isBootstrappedAdminEmail } from './services/firebase';
 import { CloudSyncService } from './services/cloudSync';
-import { classifyFirebaseAuthError, ClassifiedAuthError } from './utils/pdfChunkUtils';
 import { ParticlesBackground } from './components/ParticlesBackground';
 import { Header } from './components/Header';
+import { AuthModal } from './components/AuthModal';
 import { ExamList } from './components/ExamList';
 import { ExamRoom } from './components/ExamRoom';
 import { ResultModal } from './components/ResultModal';
@@ -24,24 +24,22 @@ import { VisionTutorModal } from './components/VisionTutorModal';
 import { DocumentLibrary } from './components/DocumentLibrary';
 import { AttendanceModal } from './components/AttendanceModal';
 import { ExamScheduleSettingsModal } from './components/ExamScheduleSettingsModal';
-import { FirebaseDomainHelpBanner } from './components/FirebaseDomainHelpBanner';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import firestoreRulesRaw from '../firestore.rules?raw';
 
 export default function App() {
-  // Zero-friction instant entry: never block visitors behind a mandatory login wall
-  const [currentUser, setCurrentUser] = useState<User>(() => {
-    StorageService.init();
-    return StorageService.resolveInitialPortalUser();
-  });
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [currentView, setCurrentView] = useState<'exams' | 'admin' | 'my_history' | 'leaderboard' | 'documents'>('exams');
   const [exams, setExams] = useState<Exam[]>([]);
+  const [booksCount, setBooksCount] = useState<number>(0);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [notifications, setNotifications] = useState<ExamNotification[]>([]);
 
-  // Lightweight 1-click Google sign-in feedback
-  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  // Feedback toast & Firestore rules permission helper (only shown if authenticated project rules aren't published yet)
   const [authToast, setAuthToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
+  const [needsFirestoreRulesHelp, setNeedsFirestoreRulesHelp] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
 
   // Advanced 2027 AI Suite Modals
   const [showKnowledgeGraph, setShowKnowledgeGraph] = useState(false);
@@ -58,7 +56,14 @@ export default function App() {
 
   const autoMigratedUidRef = useRef<string | null>(null);
 
-  // Initial load & live real-time sync (Firebase Firestore + localStorage + IndexedDB)
+  const refreshData = () => {
+    setExams(StorageService.getExams());
+    setBooksCount(StorageService.getDocuments().length);
+    setAttempts(StorageService.getAttempts());
+    setNotifications(StorageService.getNotifications());
+  };
+
+  // 1. Auth Readiness Gate & Local Storage Sync (never attaches Firestore listeners before user is authenticated)
   useEffect(() => {
     StorageService.init();
     refreshData();
@@ -67,14 +72,78 @@ export default function App() {
       refreshData();
     };
 
+    const handleCloudMetrics = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const errText = String(detail?.lastError || '').toLowerCase();
+      if (errText.includes('missing or insufficient permissions') || errText.includes('permission-denied')) {
+        setNeedsFirestoreRulesHelp(true);
+      } else if (detail?.connected && !detail?.lastError) {
+        setNeedsFirestoreRulesHelp(false);
+      }
+    };
+
     window.addEventListener('vact_exams_updated', handleSync);
+    window.addEventListener('vact_documents_updated', handleSync);
+    window.addEventListener('vact_cloud_metrics_updated', handleCloudMetrics);
     window.addEventListener('storage', handleSync);
 
-    // Subscribe to real-time shared cloud catalog so EVERY student on ANY device / Render sees Admin's exams & 3D E-Books immediately without signing in
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        try {
+          const syncedUser = await CloudSyncService.syncVerifiedUserProfileToFirestore(fbUser);
+          StorageService.setCloudUserSession(syncedUser);
+          setCurrentUser(syncedUser);
+
+          if (fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
+            CloudSyncService.fetchCloudUsersForAdmin()
+              .then((cloudUsers) => StorageService.mergeCloudUsers(cloudUsers))
+              .catch(() => {});
+
+            if (autoMigratedUidRef.current !== fbUser.uid) {
+              autoMigratedUidRef.current = fbUser.uid;
+              StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
+                console.warn('Auto cloud sync notice:', err);
+              });
+            }
+          } else {
+            setCurrentView((prev) => (prev === 'admin' ? 'exams' : prev));
+          }
+        } catch (err) {
+          console.warn('Cloud session restore notice:', err);
+          const fallbackUser = CloudSyncService.buildAppUserFromFirebaseUser(fbUser);
+          StorageService.setCloudUserSession(fallbackUser);
+          setCurrentUser(fallbackUser);
+        }
+      } else {
+        StorageService.setCurrentUser(null);
+        setCurrentUser(null);
+        setNeedsFirestoreRulesHelp(false);
+        setCurrentView('exams');
+        setActiveExam(null);
+        setActiveResultAttempt(null);
+      }
+      setAuthReady(true);
+    });
+
+    return () => {
+      window.removeEventListener('vact_exams_updated', handleSync);
+      window.removeEventListener('vact_documents_updated', handleSync);
+      window.removeEventListener('vact_cloud_metrics_updated', handleCloudMetrics);
+      window.removeEventListener('storage', handleSync);
+      unsubAuth();
+    };
+  }, []);
+
+  // 2. Authenticated Cloud Sync Listeners (only runs once authReady && currentUser is signed in)
+  useEffect(() => {
+    if (!authReady || !currentUser) return;
+
     const unsubExams = CloudSyncService.subscribePublicExams((cloudExams) => {
+      setNeedsFirestoreRulesHelp(false);
       StorageService.mergeCloudExams(cloudExams);
     });
     const unsubDocs = CloudSyncService.subscribePublicDocuments((cloudDocs) => {
+      setNeedsFirestoreRulesHelp(false);
       StorageService.mergeCloudDocuments(cloudDocs);
     });
     const unsubAttempts = CloudSyncService.subscribePublicAttempts((cloudAttempts) => {
@@ -84,127 +153,57 @@ export default function App() {
       StorageService.mergeCloudSchedules(cloudSchedules);
     });
 
-    // Immediate one-shot cloud fetch on startup so fresh devices / Render cold starts render cloud catalog right away
-    StorageService.refreshFromCloudNow().catch((err) => {
-      console.warn('Initial cloud catalog pull notice:', err);
-    });
-
-    // Listen for Firebase Auth state -> strictly preserve single-Admin (nguyenthetai0309@gmail.com) session across reloads
-    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser && fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
-        try {
-          const syncedUser = await CloudSyncService.syncVerifiedUserProfileToFirestore(fbUser);
-          StorageService.setCloudUserSession(syncedUser);
-          setCurrentUser(syncedUser);
-        } catch (err) {
-          console.warn('Cloud session restore notice:', err);
+    StorageService.refreshFromCloudNow()
+      .then(() => setNeedsFirestoreRulesHelp(false))
+      .catch((err) => {
+        const msg = String(err?.message || '').toLowerCase();
+        if (msg.includes('permission') || msg.includes('insufficient')) {
+          setNeedsFirestoreRulesHelp(true);
         }
-
-        CloudSyncService.fetchCloudUsersForAdmin()
-          .then((cloudUsers) => StorageService.mergeCloudUsers(cloudUsers))
-          .catch(() => {});
-
-        if (autoMigratedUidRef.current !== fbUser.uid) {
-          autoMigratedUidRef.current = fbUser.uid;
-          StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
-            console.warn('Auto cloud sync notice:', err);
-          });
-        }
-      } else {
-        if (fbUser) {
-          void CloudSyncService.signOutCloud();
-        }
-        // All students & visitors stay cleanly in zero-login Guest Mode and see 100% of Cloud-synced exams & 3D E-Books
-        const guest = StorageService.getOrCreateGuestUser();
-        StorageService.setCurrentUser(guest);
-        setCurrentUser(guest);
-        setCurrentView((prev) => (prev === 'admin' ? 'exams' : prev));
-      }
-    });
+      });
 
     return () => {
-      window.removeEventListener('vact_exams_updated', handleSync);
-      window.removeEventListener('storage', handleSync);
       unsubExams();
       unsubDocs();
       unsubAttempts();
       unsubSchedules();
-      unsubAuth();
     };
-  }, []);
+  }, [authReady, currentUser?.id]);
 
-  const refreshData = () => {
-    setExams(StorageService.getExams());
-    setAttempts(StorageService.getAttempts());
-    setNotifications(StorageService.getNotifications());
-  };
-
-  const handleGoogleSignIn = async () => {
-    setAuthToast(null);
-    setDomainAuthHelp(null);
-    setGoogleAuthLoading(true);
+  const handleCopyFirestoreRules = async () => {
     try {
-      const cloudUser = await CloudSyncService.signInWithGoogle();
-      if (cloudUser.role !== 'admin') {
-        await CloudSyncService.signOutCloud();
-        const guest = StorageService.getOrCreateGuestUser();
-        StorageService.setCurrentUser(guest);
-        setCurrentUser(guest);
-        setAuthToast({
-          type: 'error',
-          text: `Cổng đăng nhập này dành riêng cho Quản Trị Viên (${PRIMARY_ADMIN_EMAIL}). Thí sinh không cần đăng nhập — bạn đã có thể làm mọi đề thi và đọc toàn bộ sách 3D ngay!`,
-        });
-        return;
-      }
-      StorageService.setCloudUserSession(cloudUser);
-      setCurrentUser(cloudUser);
-      refreshData();
-      setAuthToast({
-        type: 'success',
-        text: `Đã kết nối Quản Trị Đám Mây (${PRIMARY_ADMIN_EMAIL})! Chỉ cần đăng nhập 1 lần — mọi đề thi & sách 3D tự đồng bộ tới toàn bộ thí sinh & mọi thiết bị.`,
-      });
-      window.setTimeout(() => setAuthToast(null), 6000);
-    } catch (err: any) {
-      const host =
-        typeof window !== 'undefined' && window.location.hostname
-          ? window.location.hostname
-          : PRIMARY_RENDER_DOMAIN;
-      const classified = classifyFirebaseAuthError(
-        err,
-        host,
-        CloudSyncService.getProjectId()
-      );
-      if (classified.needsAuthorizedDomain) {
-        setDomainAuthHelp(classified);
-      } else if (classified.code !== 'auth/popup-closed-by-user') {
-        setAuthToast({ type: 'error', text: classified.message });
-      }
-    } finally {
-      setGoogleAuthLoading(false);
+      await navigator.clipboard.writeText(firestoreRulesRaw);
+      setCopiedRules(true);
+      window.setTimeout(() => setCopiedRules(false), 3000);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = firestoreRulesRaw;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+      setCopiedRules(true);
+      window.setTimeout(() => setCopiedRules(false), 3000);
     }
   };
 
-  const handleUpdateGuestProfile = (name: string, school: string) => {
-    const updated = StorageService.updateGuestProfile(name, school);
-    setCurrentUser(updated);
-    setAuthToast({
-      type: 'success',
-      text: `Đã cập nhật tên thí sinh: ${updated.name} (${updated.school}).`,
-    });
-    window.setTimeout(() => setAuthToast(null), 3500);
+  const handleAuthSuccess = (user: User, welcomeNotice?: string) => {
+    StorageService.setCloudUserSession(user);
+    setCurrentUser(user);
+    refreshData();
+    if (welcomeNotice) {
+      setAuthToast({ type: 'success', text: welcomeNotice });
+      window.setTimeout(() => setAuthToast(null), 6500);
+    }
   };
 
   const handleLogout = () => {
-    const guest = StorageService.logout();
-    setCurrentUser(guest);
+    StorageService.logout();
+    setCurrentUser(null);
     setCurrentView('exams');
     setActiveExam(null);
     setActiveResultAttempt(null);
-    setAuthToast({
-      type: 'success',
-      text: 'Đã đăng xuất Google — bạn vẫn có thể làm đề và đọc sách 3D tự do ngay lập tức.',
-    });
-    window.setTimeout(() => setAuthToast(null), 4000);
+    setAuthToast(null);
   };
 
   // Start taking an exam
@@ -265,7 +264,20 @@ export default function App() {
       {/* Dynamic ambient particles background */}
       <ParticlesBackground />
 
-      {activeExam ? (
+      {!authReady ? (
+        <div className="relative z-10 min-h-screen flex items-center justify-center">
+          <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-sm text-amber-300 font-semibold shadow-xl">
+            <RefreshCw className="w-4 h-4 animate-spin" />
+            <span>Đang đồng bộ tài khoản &amp; kho đề thi đám mây...</span>
+          </div>
+        </div>
+      ) : !currentUser ? (
+        <AuthModal
+          onAuthSuccess={handleAuthSuccess}
+          totalExamsCount={exams.length}
+          totalBooksCount={booksCount}
+        />
+      ) : activeExam ? (
         /* Test Room */
         <ExamRoom
           exam={activeExam}
@@ -274,19 +286,16 @@ export default function App() {
           onSubmitExam={handleSubmitExam}
         />
       ) : (
-        /* Main Portal — Instant Zero-Login Access */
+        /* Main Portal */
         <div className="relative z-10 flex flex-col min-h-screen">
           <Header
             currentUser={currentUser}
             currentView={currentView}
             notifications={notifications}
-            googleAuthLoading={googleAuthLoading}
             onChangeView={(v) => {
               if (v === 'admin' && currentUser.role !== 'admin') return;
               setCurrentView(v);
             }}
-            onGoogleSignIn={handleGoogleSignIn}
-            onUpdateGuestProfile={handleUpdateGuestProfile}
             onLogout={handleLogout}
             onSelectExamById={handleSelectExamById}
             onOpenKnowledgeGraph={() => setShowKnowledgeGraph(true)}
@@ -295,8 +304,8 @@ export default function App() {
             onOpenAttendance={() => setShowAttendanceModal(true)}
           />
 
-          {/* Lightweight Toast / Render Authorized Domain Helper */}
-          {(authToast || domainAuthHelp) && (
+          {/* Lightweight Toast & One-Time Firestore Rules Helper */}
+          {(authToast || needsFirestoreRulesHelp) && (
             <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 pt-4 space-y-3">
               {authToast && (
                 <div
@@ -326,13 +335,52 @@ export default function App() {
                 </div>
               )}
 
-              {domainAuthHelp && (
-                <FirebaseDomainHelpBanner
-                  mode="authorized-domain"
-                  hostname={domainAuthHelp.hostname}
-                  consoleUrl={domainAuthHelp.consoleUrl}
-                  onDismiss={() => setDomainAuthHelp(null)}
-                />
+              {needsFirestoreRulesHelp && (
+                <div
+                  role="alert"
+                  className="p-4 rounded-2xl bg-amber-500/12 border border-amber-400/40 text-amber-100 text-xs sm:text-sm space-y-3 shadow-lg"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-bold text-amber-300">
+                          Cần bấm Publish Luật Firestore trên dự án {CloudSyncService.getProjectId()} (chỉ làm 1 lần — 15 giây)
+                        </div>
+                        <p className="text-amber-100/85 text-xs mt-0.5 leading-relaxed">
+                          Dự án Firebase cá nhân <code className="font-mono text-amber-300">{CloudSyncService.getProjectId()}</code> đang dùng luật mặc định chặn đồng bộ đề thi &amp; sách 3D. Bấm sao chép bộ luật chuẩn bên dưới, dán vào mục Firestore Rules rồi bấm <strong>Publish</strong> là toàn bộ thí sinh đồng bộ tức thì!
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setNeedsFirestoreRulesHelp(false)}
+                      aria-label="Đóng hướng dẫn Firestore Rules"
+                      className="p-1 text-amber-200/75 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyFirestoreRules}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition cursor-pointer shadow"
+                    >
+                      {copiedRules ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedRules ? 'Đã sao chép Firestore Rules!' : 'Sao chép Firestore Rules (1 chạm)'}</span>
+                    </button>
+                    <a
+                      href={`https://console.firebase.google.com/project/${encodeURIComponent(CloudSyncService.getProjectId())}/firestore/rules`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs transition shadow"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Mở Firestore Rules ({CloudSyncService.getProjectId()})</span>
+                    </a>
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -390,12 +438,12 @@ export default function App() {
           <footer className="border-t border-slate-800/80 bg-slate-950/80 backdrop-blur-md py-6 px-4 text-center text-xs text-slate-500 mt-auto">
             <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
               <div>
-                © 2027 Cổng Luyện Thi & Thi Thử THPT Quốc Gia - V-ACT Hoàng Gia. All rights reserved.
+                © 2027 Cổng Luyện Thi &amp; Thi Thử THPT Quốc Gia - V-ACT Hoàng Gia. All rights reserved.
               </div>
               <div className="flex items-center gap-3 text-slate-400">
-                <span>Chuẩn cấu trúc 2027 Bộ GD&ĐT</span>
+                <span>Chuẩn cấu trúc 2027 Bộ GD&amp;ĐT</span>
                 <span>•</span>
-                <span>ĐHQG TP.HCM & Hà Nội</span>
+                <span>ĐHQG TP.HCM &amp; Hà Nội</span>
                 <span>•</span>
                 <span>Gemini AI Engine</span>
               </div>
@@ -437,7 +485,7 @@ export default function App() {
       )}
 
       {/* 2027 AI Suite Modals */}
-      {showKnowledgeGraph && (
+      {showKnowledgeGraph && currentUser && (
         <KnowledgeGraphModal
           currentUser={currentUser}
           onClose={() => setShowKnowledgeGraph(false)}
@@ -448,7 +496,7 @@ export default function App() {
         />
       )}
 
-      {showErrorNotebook && (
+      {showErrorNotebook && currentUser && (
         <ErrorNotebookModal
           currentUser={currentUser}
           onClose={() => setShowErrorNotebook(false)}
@@ -459,14 +507,14 @@ export default function App() {
         />
       )}
 
-      {showVisionTutor && (
+      {showVisionTutor && currentUser && (
         <VisionTutorModal
           currentUser={currentUser}
           onClose={() => setShowVisionTutor(false)}
         />
       )}
 
-      {showAttendanceModal && (
+      {showAttendanceModal && currentUser && (
         <AttendanceModal
           currentUser={currentUser}
           onClose={() => setShowAttendanceModal(false)}

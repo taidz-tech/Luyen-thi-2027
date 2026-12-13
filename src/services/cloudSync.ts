@@ -16,6 +16,10 @@ import {
 } from 'firebase/firestore';
 import {
   signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
+  sendPasswordResetEmail,
   signOut as firebaseSignOut,
   User as FirebaseUser,
 } from 'firebase/auth';
@@ -38,7 +42,7 @@ import {
   decodeUserProfileDisplay,
 } from '../utils/pdfChunkUtils';
 
-export const FIREBASE_PROJECT_ID = ACTIVE_FIREBASE_CONFIG.projectId || 'gen-lang-client-0244611000';
+export const FIREBASE_PROJECT_ID = ACTIVE_FIREBASE_CONFIG.projectId || 'luyen-127fc';
 
 export interface CloudSyncStatus {
   firebaseUid: string | null;
@@ -135,6 +139,7 @@ export const CloudSyncService = {
 
   /**
    * Builds our app User object cleanly from any authenticated FirebaseUser (Google or Email/Password).
+   * Admin role strictly requires a verified email matching PRIMARY_ADMIN_EMAIL.
    */
   buildAppUserFromFirebaseUser(
     fbUser: FirebaseUser,
@@ -142,8 +147,8 @@ export const CloudSyncService = {
     overrideSchool?: string
   ): User {
     const email = (fbUser.email || '').trim().toLowerCase();
-    const isAdmin = isBootstrappedAdminEmail(email);
-    const defaultSchool = isAdmin
+    const isVerifiedAdmin = Boolean(fbUser.emailVerified && isBootstrappedAdminEmail(email));
+    const defaultSchool = isVerifiedAdmin
       ? 'Ban Khảo Thí Quốc Gia THPTQG & V-ACT 2027'
       : 'Thí Sinh Ôn Thi 2027';
     const decoded = decodeUserProfileDisplay(fbUser.displayName, email, defaultSchool);
@@ -153,14 +158,14 @@ export const CloudSyncService = {
       name: (overrideName || decoded.name || 'Thí Sinh 2027').slice(0, 120),
       email,
       school: (overrideSchool || decoded.school || defaultSchool).slice(0, 180),
-      role: isAdmin ? 'admin' : 'user',
+      role: isVerifiedAdmin ? 'admin' : 'user',
       createdAt: Date.now(),
     };
   },
 
   /**
-   * Syncs verified user profile to Firestore `/users/{uid}` and PII-isolated `/users/{uid}/private/profile`.
-   * Also returns the hydrated User (preferring existing Firestore school/name if present).
+   * Syncs any authenticated Firebase user profile (Google or Email/Password) to Firestore
+   * `/users/{uid}` and PII-isolated `/users/{uid}/private/profile`.
    */
   async syncVerifiedUserProfileToFirestore(
     fbUser: FirebaseUser,
@@ -168,12 +173,9 @@ export const CloudSyncService = {
     overrideSchool?: string
   ): Promise<User> {
     const appUser = this.buildAppUserFromFirebaseUser(fbUser, overrideName, overrideSchool);
-    if (!fbUser.emailVerified) {
-      return appUser;
-    }
-
     const uid = appUser.id;
     const userDocRef = doc(db, 'users', uid);
+
     try {
       const existingSnap = await getDoc(userDocRef);
       if (!existingSnap.exists()) {
@@ -198,12 +200,14 @@ export const CloudSyncService = {
         });
       }
 
-      const privateRef = doc(db, 'users', uid, 'private', 'profile');
-      await setDoc(privateRef, {
-        uid,
-        email: appUser.email,
-        updatedAt: serverTimestamp(),
-      });
+      if (appUser.email) {
+        const privateRef = doc(db, 'users', uid, 'private', 'profile');
+        await setDoc(privateRef, {
+          uid,
+          email: appUser.email,
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       console.warn('Firestore profile sync notice:', err);
     }
@@ -217,6 +221,47 @@ export const CloudSyncService = {
   async signInWithGoogle(): Promise<User> {
     const result = await signInWithPopup(auth, googleProvider);
     return await this.syncVerifiedUserProfileToFirestore(result.user);
+  },
+
+  /**
+   * Cloud Email & Password Sign-In (works across all devices, browsers & Render).
+   */
+  async signInWithEmail(email: string, password: string): Promise<User> {
+    const cleanEmail = email.trim().toLowerCase();
+    const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    return await this.syncVerifiedUserProfileToFirestore(result.user);
+  },
+
+  /**
+   * Cloud Email & Password Registration (persists account on Firebase Auth so students never lose their account across devices).
+   */
+  async registerWithEmail(params: {
+    name: string;
+    school: string;
+    email: string;
+    password: string;
+  }): Promise<User> {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const cleanName = params.name.trim().slice(0, 80) || 'Thí Sinh 2027';
+    const cleanSchool = params.school.trim().slice(0, 120) || 'Thí Sinh Ôn Thi 2027';
+
+    const result = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+    try {
+      await updateProfile(result.user, {
+        displayName: encodeUserProfileDisplay(cleanName, cleanSchool),
+      });
+    } catch (err) {
+      console.warn('Firebase displayName update notice:', err);
+    }
+    return await this.syncVerifiedUserProfileToFirestore(result.user, cleanName, cleanSchool);
+  },
+
+  /**
+   * Sends a Firebase Cloud password reset email.
+   */
+  async sendPasswordReset(email: string): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
+    await sendPasswordResetEmail(auth, cleanEmail);
   },
 
   /**
@@ -741,7 +786,7 @@ export const CloudSyncService = {
 
   async saveAttemptToCloud(attempt: ExamAttempt): Promise<boolean> {
     const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.emailVerified) return false;
+    if (!fbUser) return false;
     const attemptId = sanitizeFirestoreId(attempt.id, 'att');
     const examId = sanitizeFirestoreId(attempt.examId, 'exam');
     const path = `attempts/${attemptId}`;
