@@ -125,38 +125,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   }, []);
 
-  const handleResendAdminVerification = async () => {
-    try {
-      await CloudSyncService.resendVerificationEmail();
-      setCloudSyncMsg('Đã gửi lại đường link xác minh vào Gmail của bạn. Hãy mở Gmail bấm xác nhận rồi bấm "Tôi đã xác minh".');
-    } catch (err: any) {
-      setCloudSyncMsg('Không thể gửi email xác minh lúc này: ' + (err?.message || 'Vui lòng thử lại sau 1 phút.'));
-    }
-  };
-
-  const handleCheckAdminVerification = async () => {
-    setIsCloudSyncing(true);
-    setCloudSyncMsg('Đang kiểm tra trạng thái xác minh Email Quản Trị...');
-    try {
-      const { status } = await CloudSyncService.reloadCloudAuthUser();
-      setCloudAuthStatus(status);
-      if (status.isCloudAdmin) {
-        const res = await StorageService.syncAllLocalAdminDataToCloud((m) => setCloudSyncMsg(m));
-        setSyncInventory(StorageService.getSyncInventoryCounts());
-        setCloudSyncMsg(
-          `Xác minh Quản Trị Đám Mây thành công! Đã đồng bộ ${res.totalCloudExams} đề thi và ${res.totalCloudDocs} sách 3D lên Firebase Cloud cho mọi thiết bị & Render.`
-        );
-        onExamsUpdated();
-      } else {
-        setCloudSyncMsg('Email vẫn chưa được xác minh. Hãy mở hộp thư Gmail (kiểm tra cả mục Spam) và bấm vào đường link xác nhận.');
-      }
-    } catch (err: any) {
-      setCloudSyncMsg('Lỗi kiểm tra xác minh: ' + (err?.message || 'Vui lòng thử lại.'));
-    } finally {
-      setIsCloudSyncing(false);
-    }
-  };
-
   const handleAdminCloudSync = async () => {
     setIsCloudSyncing(true);
     setDomainAuthHelp(null);
@@ -1212,35 +1180,10 @@ D. I(-1; -2; -3)`);
           )}
         </div>
 
-        {!isCloudAdminLinked && cloudAuthStatus.isUnverifiedAdminEmail && (
-          <div className="px-4 py-3 rounded-xl bg-sky-500/12 border border-sky-400/40 text-sky-100 text-xs flex flex-wrap items-center justify-between gap-3">
-            <span>
-              Tài khoản Quản Trị <strong>{cloudAuthStatus.firebaseEmail}</strong> chưa xác minh Gmail nên Firebase chưa cấp quyền ghi Đám Mây. Hãy mở Gmail bấm link xác nhận 1 lần rồi bấm &ldquo;Tôi đã xác minh&rdquo;.
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleResendAdminVerification}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-200 font-bold text-xs cursor-pointer transition"
-              >
-                Gửi lại link Gmail
-              </button>
-              <button
-                type="button"
-                onClick={handleCheckAdminVerification}
-                disabled={isCloudSyncing}
-                className="px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs cursor-pointer transition disabled:opacity-60"
-              >
-                Tôi đã xác minh — Kích hoạt Cloud
-              </button>
-            </div>
-          </div>
-        )}
-
-        {!isCloudAdminLinked && !cloudAuthStatus.isUnverifiedAdminEmail && (
+        {!isCloudAdminLinked && (
           <div className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
             <span>
-              Bạn đang đăng nhập chế độ cục bộ — mọi đề thi & sách 3D tải lên lúc này chỉ nằm trên trình duyệt hiện tại (đổi thiết bị hoặc tài khoản Chrome khác sẽ không thấy). Hãy bấm <strong>&ldquo;Kết Nối Google &amp; Đồng Bộ Đám Mây&rdquo;</strong> để tự động đồng bộ toàn cầu!
+              Chưa kết nối Quản Trị Google Đám Mây — bấm <strong>&ldquo;Kết Nối Google &amp; Đồng Bộ Đám Mây&rdquo;</strong> để tự động đồng bộ toàn bộ đề thi &amp; sách 3D cho thí sinh trên Render &amp; mọi thiết bị!
             </span>
           </div>
         )}
@@ -1256,10 +1199,9 @@ D. I(-1; -2; -3)`);
         {domainAuthHelp && (
           <div>
             <FirebaseDomainHelpBanner
-              mode={domainAuthHelp.needsEmailPasswordProvider ? 'email-password-provider' : 'authorized-domain'}
+              mode="authorized-domain"
               hostname={domainAuthHelp.hostname}
               consoleUrl={domainAuthHelp.consoleUrl}
-              providersConsoleUrl={domainAuthHelp.providersConsoleUrl}
               onDismiss={() => setDomainAuthHelp(null)}
             />
           </div>

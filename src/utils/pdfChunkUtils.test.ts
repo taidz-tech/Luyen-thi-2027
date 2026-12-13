@@ -10,6 +10,8 @@ import {
   classifyFirebaseAuthError,
   encodeUserProfileDisplay,
   decodeUserProfileDisplay,
+  sanitizeGuestProfile,
+  buildGuestUser,
 } from './pdfChunkUtils.ts';
 
 test('sanitizeFirestoreId guarantees valid Firestore ID pattern and length', () => {
@@ -121,5 +123,26 @@ test('encodeUserProfileDisplay and decodeUserProfileDisplay round-trip Vietnames
   assert.equal(plainDecoded.name, 'Trần Minh Khôi');
   assert.equal(plainDecoded.school, 'THPT Quốc Gia');
 });
+
+test('sanitizeGuestProfile and buildGuestUser provide instant zero-login defaults and sanitize custom names', () => {
+  const defaults = sanitizeGuestProfile({});
+  assert.equal(defaults.name, 'Thí Sinh Tự Do');
+  assert.equal(defaults.school, 'Ôn Thi THPTQG & V-ACT 2027');
+
+  const custom = sanitizeGuestProfile({
+    name: '  Trần   Minh Anh  ',
+    school: '  THPT Chuyên   KHTN ',
+  });
+  assert.equal(custom.name, 'Trần Minh Anh');
+  assert.equal(custom.school, 'THPT Chuyên KHTN');
+
+  const guest = buildGuestUser('guest-abc1234', custom);
+  assert.equal(guest.id, 'guest-abc1234');
+  assert.equal(guest.role, 'user');
+  assert.equal(guest.isGuest, true);
+  assert.equal(guest.name, 'Trần Minh Anh');
+  assert.equal(guest.school, 'THPT Chuyên KHTN');
+});
+
 
 

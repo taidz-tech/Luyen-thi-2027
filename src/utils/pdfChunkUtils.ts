@@ -383,4 +383,53 @@ export function classifyFirebaseAuthError(
   };
 }
 
+export interface GuestUserProfile {
+  id: string;
+  name: string;
+  email: string;
+  school: string;
+  role: 'user';
+  isGuest: true;
+  createdAt: number;
+}
+
+/**
+ * Sanitizes optional Name & School entered by a guest student (no account or password needed).
+ */
+export function sanitizeGuestProfile(input: { name?: string; school?: string }): {
+  name: string;
+  school: string;
+} {
+  const cleanName = String(input?.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const cleanSchool = String(input?.school || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return {
+    name: cleanName || 'Thí Sinh Tự Do',
+    school: cleanSchool || 'Ôn Thi THPTQG & V-ACT 2027',
+  };
+}
+
+/**
+ * Builds a deterministic or freshly generated Guest Student profile so visitors enter the portal immediately.
+ */
+export function buildGuestUser(
+  existingId?: string,
+  overrides?: { name?: string; school?: string }
+): GuestUserProfile {
+  const safeId =
+    existingId && /^guest-[a-zA-Z0-9_-]{4,64}$/.test(existingId)
+      ? existingId
+      : `guest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const profile = sanitizeGuestProfile(overrides || {});
+  return {
+    id: safeId,
+    name: profile.name,
+    email: '',
+    school: profile.school,
+    role: 'user',
+    isGuest: true,
+    createdAt: Date.now(),
+  };
+}
+
+
 

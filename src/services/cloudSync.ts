@@ -17,11 +17,6 @@ import {
 import {
   signInWithPopup,
   signOut as firebaseSignOut,
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  updateProfile,
-  sendEmailVerification,
-  reload,
   User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -50,7 +45,6 @@ export interface CloudSyncStatus {
   firebaseEmail: string | null;
   emailVerified: boolean;
   isCloudAdmin: boolean;
-  isUnverifiedAdminEmail: boolean;
 }
 
 export interface CloudCatalogMetrics {
@@ -136,7 +130,6 @@ export const CloudSyncService = {
       firebaseEmail: u?.email || null,
       emailVerified,
       isCloudAdmin: Boolean(u && emailVerified && isAdminEmail),
-      isUnverifiedAdminEmail: Boolean(u && !emailVerified && isAdminEmail),
     };
   },
 
@@ -224,92 +217,6 @@ export const CloudSyncService = {
   async signInWithGoogle(): Promise<User> {
     const result = await signInWithPopup(auth, googleProvider);
     return await this.syncVerifiedUserProfileToFirestore(result.user);
-  },
-
-  /**
-   * Cross-device Firebase Cloud Registration using Email & Password.
-   * Works across ALL devices, ALL Chrome profiles, and Render (*.onrender.com)!
-   */
-  async registerWithEmailPassword(
-    name: string,
-    email: string,
-    school: string,
-    password: string
-  ): Promise<{ user: User; emailVerificationSent: boolean; emailVerified: boolean }> {
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanName = name.trim();
-    const cleanSchool = school.trim() || 'THPT Chuyên 2027';
-
-    const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-    const fbUser = credential.user;
-
-    try {
-      await updateProfile(fbUser, {
-        displayName: encodeUserProfileDisplay(cleanName, cleanSchool),
-      });
-    } catch (err) {
-      console.warn('Firebase updateProfile notice:', err);
-    }
-
-    let emailVerificationSent = false;
-    if (!fbUser.emailVerified) {
-      try {
-        await sendEmailVerification(fbUser);
-        emailVerificationSent = true;
-      } catch (err) {
-        console.warn('sendEmailVerification notice:', err);
-      }
-    }
-
-    const appUser = await this.syncVerifiedUserProfileToFirestore(fbUser, cleanName, cleanSchool);
-    return {
-      user: appUser,
-      emailVerificationSent,
-      emailVerified: Boolean(fbUser.emailVerified),
-    };
-  },
-
-  /**
-   * Cross-device Firebase Cloud Sign-In using Email & Password.
-   */
-  async signInWithEmailPassword(
-    email: string,
-    password: string
-  ): Promise<{ user: User; emailVerified: boolean }> {
-    const cleanEmail = email.trim().toLowerCase();
-    const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-    const fbUser = credential.user;
-    const appUser = await this.syncVerifiedUserProfileToFirestore(fbUser);
-    return {
-      user: appUser,
-      emailVerified: Boolean(fbUser.emailVerified),
-    };
-  },
-
-  /**
-   * Resends Firebase Email Verification link for the currently signed-in Email/Password user.
-   */
-  async resendVerificationEmail(): Promise<boolean> {
-    const fbUser = auth.currentUser;
-    if (!fbUser || fbUser.emailVerified) return false;
-    await sendEmailVerification(fbUser);
-    return true;
-  },
-
-  /**
-   * Reloads Firebase Auth user token (e.g., right after clicking Gmail verification link)
-   * and immediately refreshes ID token claims so Firestore rules recognize `email_verified == true`!
-   */
-  async reloadCloudAuthUser(): Promise<{ user: User | null; status: CloudSyncStatus }> {
-    const fbUser = auth.currentUser;
-    if (!fbUser) {
-      return { user: null, status: this.getCloudAuthStatus() };
-    }
-    await reload(fbUser);
-    await fbUser.getIdToken(true);
-    const appUser = await this.syncVerifiedUserProfileToFirestore(fbUser);
-    notifyCloudMetricsUpdated();
-    return { user: appUser, status: this.getCloudAuthStatus() };
   },
 
   /**

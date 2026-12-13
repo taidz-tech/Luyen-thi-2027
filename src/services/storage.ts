@@ -1,17 +1,17 @@
 import { Exam, ExamAttempt, Question, User, QuestionResultBreakdown, ExamNotification, ExamCategory, ErrorNotebookItem, KnowledgeTopic, StudyDocument, DocumentPage, DailyAttendanceRecord, ExamScheduleItem, EnvConfig } from '../types';
 import { IndexedDbStorage } from './indexedDbStorage';
 import { CloudSyncService } from './cloudSync';
-import { sanitizeFirestoreId } from '../utils/pdfChunkUtils';
+import { sanitizeFirestoreId, buildGuestUser, sanitizeGuestProfile } from '../utils/pdfChunkUtils';
 
-export const ADMIN_CREDENTIALS = {
-  email: 'nguyenthetai0309@gmail.com',
-  password: 'Ntai12345',
-  name: 'Nguyễn Thế Tài (Quản Trị Viên)',
+export const DEFAULT_ADMIN_META = {
+  email: 'tongthienminh28@gmail.com',
+  name: 'Ban Khảo Thí (Quản Trị Viên)',
   school: 'Ban Khảo Thí Quốc Gia THPTQG & V-ACT 2027',
 };
 
 const STORAGE_KEYS = {
   CURRENT_USER: 'vact_current_user',
+  GUEST_USER: 'vact_guest_user_profile',
   USERS: 'vact_users_db',
   EXAMS: 'vact_exams_db',
   DELETED_EXAMS: 'vact_deleted_exam_ids',
@@ -95,7 +95,7 @@ const INITIAL_EXAMS: Exam[] = [
     timeMinutes: 180,
     totalPoints: 20.0,
     description: 'Đề thi Olympic & Học Sinh Giỏi Quốc Gia chuẩn thang điểm 20.0. Bao gồm các bài toán giải tích sâu, phương trình hàm, hình học cực trị và số học tổ hợp nâng cao.',
-    createdBy: ADMIN_CREDENTIALS.email,
+    createdBy: DEFAULT_ADMIN_META.email,
     createdAt: Date.now() - 3600000 * 2,
     questions: [
       {
@@ -163,7 +163,7 @@ const INITIAL_EXAMS: Exam[] = [
     totalPoints: 10.0,
     totalQuestionsCount: 50,
     description: 'Bài ôn tập thường kỳ thang điểm 10.0 chia đều cho 50 câu trắc nghiệm: mỗi câu làm đúng được chính xác 0.2 điểm.',
-    createdBy: ADMIN_CREDENTIALS.email,
+    createdBy: DEFAULT_ADMIN_META.email,
     createdAt: Date.now() - 3600000 * 3,
     questions: Array.from({ length: 50 }, (_, i) => ({
       id: `quiz_q${i + 1}`,
@@ -191,7 +191,7 @@ const INITIAL_EXAMS: Exam[] = [
     timeMinutes: 60,
     totalPoints: 10.0,
     description: 'Dạng bài đọc hiểu chuyên sâu với đoạn văn ngữ liệu cố định liên tục bên cạnh câu hỏi từ Câu 1 đến Câu 8, yêu cầu đề bài in đậm tách biệt riêng, minh họa voi ma mút và gạch chân từ khóa chuẩn cấu trúc Bộ GD&ĐT 2027.',
-    createdBy: ADMIN_CREDENTIALS.email,
+    createdBy: DEFAULT_ADMIN_META.email,
     createdAt: Date.now() - 3600000,
     questions: [
       {
@@ -493,7 +493,7 @@ However, infrastructure alone rarely changes commuter habits. Successful transit
     timeMinutes: null, // VÔ THỜI HẠN cho đề ôn tập theo yêu cầu
     totalPoints: 10.0,
     description: 'Bài ôn tập thời gian vô thời hạn. Bao gồm: Trắc nghiệm 4 lựa chọn, Đúng/Sai chuẩn quy tắc trừ điểm, Trả lời ngắn tối đa 4 ký tự và Tự luận chấm bằng AI.',
-    createdBy: ADMIN_CREDENTIALS.email,
+    createdBy: DEFAULT_ADMIN_META.email,
     createdAt: Date.now() - 86400000 * 2,
     questions: [
       {
@@ -602,7 +602,7 @@ However, infrastructure alone rarely changes commuter habits. Successful transit
     totalPoints: 1200, // THANG ĐIỂM CHUẨN 1200 ĐIỂM V-ACT
     totalQuestionsCount: 120,
     description: 'Kỳ thi chính thức chuẩn cấu trúc V-ACT ĐHQG 2027 gồm 120 câu hỏi. Thang điểm 1200 điểm với trọng số điểm câu khó nhiều điểm hơn câu dễ (từ 8 đến 15 điểm/câu). Tự động khóa khi hết 150 phút.',
-    createdBy: ADMIN_CREDENTIALS.email,
+    createdBy: DEFAULT_ADMIN_META.email,
     createdAt: Date.now() - 3600000 * 4,
     scheduledStartTime: Date.now() - 3600000,
     questions: [
@@ -801,18 +801,7 @@ export const StorageService = {
     }
 
     if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-      const users: User[] = [
-        {
-          id: 'admin-master',
-          name: ADMIN_CREDENTIALS.name,
-          email: ADMIN_CREDENTIALS.email,
-          school: ADMIN_CREDENTIALS.school,
-          role: 'admin',
-          password: ADMIN_CREDENTIALS.password,
-          createdAt: Date.now(),
-        },
-      ];
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([]));
     } else {
       try {
         const storedUsers: User[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
@@ -1178,8 +1167,12 @@ export const StorageService = {
   },
 
   getCurrentUser(): User | null {
-    const raw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
   },
 
   setCurrentUser(user: User | null) {
@@ -1188,6 +1181,64 @@ export const StorageService = {
     } else {
       localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
     }
+  },
+
+  /**
+   * Returns an instant zero-login Guest Student profile so anyone opening the web
+   * immediately enters the Exam & 3D E-Book Portal with zero registration friction.
+   */
+  getOrCreateGuestUser(): User {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.GUEST_USER);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.id === 'string' && parsed.id.startsWith('guest-')) {
+          return buildGuestUser(parsed.id, { name: parsed.name, school: parsed.school });
+        }
+      }
+    } catch {}
+    const fresh = buildGuestUser();
+    try {
+      localStorage.setItem(STORAGE_KEYS.GUEST_USER, JSON.stringify(fresh));
+    } catch {}
+    return fresh;
+  },
+
+  /**
+   * Updates the optional Name & School for a Guest Student in 1 click (no password or email required).
+   */
+  updateGuestProfile(name: string, school: string): User {
+    const existing = this.getOrCreateGuestUser();
+    const cleaned = sanitizeGuestProfile({ name, school });
+    const updated: User = {
+      ...existing,
+      name: cleaned.name,
+      school: cleaned.school,
+      isGuest: true,
+    };
+    try {
+      localStorage.setItem(STORAGE_KEYS.GUEST_USER, JSON.stringify(updated));
+    } catch {}
+    const current = this.getCurrentUser();
+    if (!current || current.isGuest) {
+      this.setCurrentUser(updated);
+    }
+    return updated;
+  },
+
+  /**
+   * Resolves the immediate startup user:
+   * - Never traps visitors behind a login screen (defaults immediately to Guest Student).
+   * - Never grants stale unverified local admin access without active Firebase Google Auth.
+   */
+  resolveInitialPortalUser(): User {
+    const stored = this.getCurrentUser();
+    if (stored && !stored.isGuest && stored.role === 'user') {
+      return stored;
+    }
+    const guest = this.getOrCreateGuestUser();
+    this.setCurrentUser(guest);
+    return guest;
   },
 
   getUsers(): User[] {
@@ -1208,89 +1259,11 @@ export const StorageService = {
     return Array.from(merged.values());
   },
 
-  /**
-   * Pure check (without side effects) for whether an email+password matches an existing local-only account.
-   */
-  checkLocalCredentialsOnly(email: string, password: string): boolean {
-    const cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail === ADMIN_CREDENTIALS.email.toLowerCase()) {
-      return password === ADMIN_CREDENTIALS.password;
-    }
-    const users = this.getUsers();
-    const found = users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
-    if (!found) return false;
-    return !found.password || found.password === password;
-  },
-
-  registerUser(name: string, email: string, school: string, password: string): { success: boolean; error?: string; user?: User } {
-    const users = this.getUsers();
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (cleanEmail === ADMIN_CREDENTIALS.email.toLowerCase()) {
-      return { success: false, error: 'Email này là tài khoản Quản Trị Viên hệ thống. Vui lòng đăng nhập trực tiếp.' };
-    }
-
-    if (users.some(u => u.email.toLowerCase() === cleanEmail)) {
-      return { success: false, error: 'Email này đã được đăng ký. Vui lòng đăng nhập.' };
-    }
-
-    const newUser: User = {
-      id: 'user-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
-      name: name.trim(),
-      email: cleanEmail,
-      school: school.trim() || 'THPT Chuyên 2027',
-      role: 'user',
-      password,
-      createdAt: Date.now(),
-    };
-
-    users.push(newUser);
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-    this.setCurrentUser(newUser);
-
-    return { success: true, user: newUser };
-  },
-
-  login(email: string, password: string): { success: boolean; error?: string; user?: User } {
-    const cleanEmail = email.trim().toLowerCase();
-
-    // Check Admin account strictly with fixed credentials
-    if (cleanEmail === ADMIN_CREDENTIALS.email.toLowerCase()) {
-      if (password === ADMIN_CREDENTIALS.password) {
-        const adminUser: User = {
-          id: 'admin-master',
-          name: ADMIN_CREDENTIALS.name,
-          email: ADMIN_CREDENTIALS.email,
-          school: ADMIN_CREDENTIALS.school,
-          role: 'admin',
-          createdAt: Date.now(),
-        };
-        this.setCurrentUser(adminUser);
-        return { success: true, user: adminUser };
-      } else {
-        return { success: false, error: 'Mật khẩu quản trị viên không chính xác.' };
-      }
-    }
-
-    // Check regular users
-    const users = this.getUsers();
-    const found = users.find(u => u.email.toLowerCase() === cleanEmail);
-
-    if (!found) {
-      return { success: false, error: 'Tài khoản không tồn tại. Vui lòng kiểm tra lại email hoặc đăng ký.' };
-    }
-
-    if (found.password && found.password !== password) {
-      return { success: false, error: 'Mật khẩu không chính xác.' };
-    }
-
-    this.setCurrentUser(found);
-    return { success: true, user: found };
-  },
-
-  logout() {
-    this.setCurrentUser(null);
+  logout(): User {
     void CloudSyncService.signOutCloud();
+    const guest = this.getOrCreateGuestUser();
+    this.setCurrentUser(guest);
+    return guest;
   },
 
   getDeletedDocIds(): string[] {

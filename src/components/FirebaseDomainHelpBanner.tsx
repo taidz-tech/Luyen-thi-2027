@@ -171,7 +171,7 @@ export const FirebaseDomainHelpBanner: React.FC<FirebaseDomainHelpBannerProps> =
           <span>Mở Cài Đặt Firebase (Authorized Domains)</span>
         </a>
         <span className="text-[11px] text-amber-200/75">
-          Lưu ý: Mọi đề thi & sách 3D đã đẩy lên Đám Mây sẽ hiển thị tức thì trên mọi thiết bị & Render.
+          Lưu ý: Thí sinh mở web Render có thể làm đề &amp; đọc sách 3D ngay mà KHÔNG cần đăng nhập. Thêm tên miền chỉ cần làm 1 lần nếu bạn muốn đăng nhập Quản Trị trực tiếp trên Render.
         </span>
       </div>
     </div>

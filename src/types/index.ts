@@ -6,6 +6,7 @@ export interface User {
   email: string;
   school: string;
   role: UserRole;
+  isGuest?: boolean;
   password?: string;
   createdAt: number;
 }

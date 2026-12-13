@@ -9,8 +9,8 @@ import { User, Exam, ExamAttempt, StudentAnswerValue, ExamNotification } from '.
 import { StorageService } from './services/storage';
 import { auth, isBootstrappedAdminEmail } from './services/firebase';
 import { CloudSyncService } from './services/cloudSync';
+import { classifyFirebaseAuthError, ClassifiedAuthError } from './utils/pdfChunkUtils';
 import { ParticlesBackground } from './components/ParticlesBackground';
-import { AuthScreen } from './components/AuthScreen';
 import { Header } from './components/Header';
 import { ExamList } from './components/ExamList';
 import { ExamRoom } from './components/ExamRoom';
@@ -24,13 +24,24 @@ import { VisionTutorModal } from './components/VisionTutorModal';
 import { DocumentLibrary } from './components/DocumentLibrary';
 import { AttendanceModal } from './components/AttendanceModal';
 import { ExamScheduleSettingsModal } from './components/ExamScheduleSettingsModal';
+import { FirebaseDomainHelpBanner } from './components/FirebaseDomainHelpBanner';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  // Zero-friction instant entry: never block visitors behind a mandatory login wall
+  const [currentUser, setCurrentUser] = useState<User>(() => {
+    StorageService.init();
+    return StorageService.resolveInitialPortalUser();
+  });
   const [currentView, setCurrentView] = useState<'exams' | 'admin' | 'my_history' | 'leaderboard' | 'documents'>('exams');
   const [exams, setExams] = useState<Exam[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [notifications, setNotifications] = useState<ExamNotification[]>([]);
+
+  // Lightweight 1-click Google sign-in feedback
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [authToast, setAuthToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [domainAuthHelp, setDomainAuthHelp] = useState<ClassifiedAuthError | null>(null);
 
   // Advanced 2027 AI Suite Modals
   const [showKnowledgeGraph, setShowKnowledgeGraph] = useState(false);
@@ -50,7 +61,6 @@ export default function App() {
   // Initial load & live real-time sync (Firebase Firestore + localStorage + IndexedDB)
   useEffect(() => {
     StorageService.init();
-    setCurrentUser(StorageService.getCurrentUser());
     refreshData();
 
     const handleSync = () => {
@@ -60,7 +70,7 @@ export default function App() {
     window.addEventListener('vact_exams_updated', handleSync);
     window.addEventListener('storage', handleSync);
 
-    // Subscribe to real-time shared cloud catalog so EVERY student on ANY device sees Admin's exams & 3D E-Books immediately
+    // Subscribe to real-time shared cloud catalog so EVERY student on ANY device / Render sees Admin's exams & 3D E-Books immediately without signing in
     const unsubExams = CloudSyncService.subscribePublicExams((cloudExams) => {
       StorageService.mergeCloudExams(cloudExams);
     });
@@ -79,7 +89,7 @@ export default function App() {
       console.warn('Initial cloud catalog pull notice:', err);
     });
 
-    // Listen for Firebase Auth state (Google OR Email/Password) -> restore session & auto-sync Admin data
+    // Listen for Firebase Google Auth state -> automatically restore verified Student / Admin session across reloads
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
         try {
@@ -102,6 +112,12 @@ export default function App() {
             });
           }
         }
+      } else {
+        // Stay cleanly in Guest Student mode when signed out
+        const guest = StorageService.getOrCreateGuestUser();
+        StorageService.setCurrentUser(guest);
+        setCurrentUser(guest);
+        setCurrentView((prev) => (prev === 'admin' ? 'exams' : prev));
       }
     });
 
@@ -122,17 +138,60 @@ export default function App() {
     setNotifications(StorageService.getNotifications());
   };
 
-  const handleAuthSuccess = (user: User) => {
-    setCurrentUser(user);
-    refreshData();
-    setCurrentView('exams');
+  const handleGoogleSignIn = async () => {
+    setAuthToast(null);
+    setDomainAuthHelp(null);
+    setGoogleAuthLoading(true);
+    try {
+      const cloudUser = await CloudSyncService.signInWithGoogle();
+      StorageService.setCloudUserSession(cloudUser);
+      setCurrentUser(cloudUser);
+      refreshData();
+      setAuthToast({
+        type: 'success',
+        text:
+          cloudUser.role === 'admin'
+            ? `Xin chào Quản Trị Viên ${cloudUser.name}! Mọi đề thi & sách 3D đã tự động bật đồng bộ Đám Mây.`
+            : `Đăng nhập Google thành công (${cloudUser.name}) — điểm thi & xếp hạng của bạn sẽ tự đồng bộ trên mọi thiết bị!`,
+      });
+      window.setTimeout(() => setAuthToast(null), 5000);
+    } catch (err: any) {
+      const classified = classifyFirebaseAuthError(
+        err,
+        typeof window !== 'undefined' ? window.location.hostname : '',
+        CloudSyncService.getProjectId()
+      );
+      if (classified.needsAuthorizedDomain) {
+        setDomainAuthHelp(classified);
+      } else if (classified.code !== 'auth/popup-closed-by-user') {
+        setAuthToast({ type: 'error', text: classified.message });
+      }
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleUpdateGuestProfile = (name: string, school: string) => {
+    const updated = StorageService.updateGuestProfile(name, school);
+    setCurrentUser(updated);
+    setAuthToast({
+      type: 'success',
+      text: `Đã cập nhật tên thí sinh: ${updated.name} (${updated.school}).`,
+    });
+    window.setTimeout(() => setAuthToast(null), 3500);
   };
 
   const handleLogout = () => {
-    StorageService.logout();
-    setCurrentUser(null);
+    const guest = StorageService.logout();
+    setCurrentUser(guest);
+    setCurrentView('exams');
     setActiveExam(null);
     setActiveResultAttempt(null);
+    setAuthToast({
+      type: 'success',
+      text: 'Đã đăng xuất Google — bạn vẫn có thể làm đề và đọc sách 3D tự do ngay lập tức.',
+    });
+    window.setTimeout(() => setAuthToast(null), 4000);
   };
 
   // Start taking an exam
@@ -193,11 +252,8 @@ export default function App() {
       {/* Dynamic ambient particles background */}
       <ParticlesBackground />
 
-      {/* Screen 1: Mandatory Secure Login / Register if not logged in */}
-      {!currentUser ? (
-        <AuthScreen onSuccess={handleAuthSuccess} />
-      ) : activeExam ? (
-        /* Screen 2: Test Room */
+      {activeExam ? (
+        /* Test Room */
         <ExamRoom
           exam={activeExam}
           currentUser={currentUser}
@@ -205,16 +261,19 @@ export default function App() {
           onSubmitExam={handleSubmitExam}
         />
       ) : (
-        /* Screen 3: Main Portal with Header & Views */
+        /* Main Portal — Instant Zero-Login Access */
         <div className="relative z-10 flex flex-col min-h-screen">
           <Header
             currentUser={currentUser}
             currentView={currentView}
             notifications={notifications}
+            googleAuthLoading={googleAuthLoading}
             onChangeView={(v) => {
               if (v === 'admin' && currentUser.role !== 'admin') return;
               setCurrentView(v);
             }}
+            onGoogleSignIn={handleGoogleSignIn}
+            onUpdateGuestProfile={handleUpdateGuestProfile}
             onLogout={handleLogout}
             onSelectExamById={handleSelectExamById}
             onOpenKnowledgeGraph={() => setShowKnowledgeGraph(true)}
@@ -222,6 +281,48 @@ export default function App() {
             onOpenVisionTutor={() => setShowVisionTutor(true)}
             onOpenAttendance={() => setShowAttendanceModal(true)}
           />
+
+          {/* Lightweight Toast / Render Authorized Domain Helper */}
+          {(authToast || domainAuthHelp) && (
+            <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 pt-4 space-y-3">
+              {authToast && (
+                <div
+                  role="status"
+                  className={`px-4 py-3 rounded-2xl border text-xs sm:text-sm flex items-center justify-between gap-3 ${
+                    authToast.type === 'success'
+                      ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
+                      : 'bg-rose-500/12 border-rose-500/35 text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {authToast.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    )}
+                    <span>{authToast.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAuthToast(null)}
+                    aria-label="Đóng thông báo"
+                    className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {domainAuthHelp && (
+                <FirebaseDomainHelpBanner
+                  mode="authorized-domain"
+                  hostname={domainAuthHelp.hostname}
+                  consoleUrl={domainAuthHelp.consoleUrl}
+                  onDismiss={() => setDomainAuthHelp(null)}
+                />
+              )}
+            </div>
+          )}
 
           <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 pt-6">
             {currentView === 'exams' && (
@@ -323,7 +424,7 @@ export default function App() {
       )}
 
       {/* 2027 AI Suite Modals */}
-      {showKnowledgeGraph && currentUser && (
+      {showKnowledgeGraph && (
         <KnowledgeGraphModal
           currentUser={currentUser}
           onClose={() => setShowKnowledgeGraph(false)}
@@ -334,7 +435,7 @@ export default function App() {
         />
       )}
 
-      {showErrorNotebook && currentUser && (
+      {showErrorNotebook && (
         <ErrorNotebookModal
           currentUser={currentUser}
           onClose={() => setShowErrorNotebook(false)}
@@ -345,14 +446,14 @@ export default function App() {
         />
       )}
 
-      {showVisionTutor && currentUser && (
+      {showVisionTutor && (
         <VisionTutorModal
           currentUser={currentUser}
           onClose={() => setShowVisionTutor(false)}
         />
       )}
 
-      {showAttendanceModal && currentUser && (
+      {showAttendanceModal && (
         <AttendanceModal
           currentUser={currentUser}
           onClose={() => setShowAttendanceModal(false)}
