@@ -601,6 +601,32 @@ export const EBookReaderModal: React.FC<EBookReaderModalProps> = ({
     }
 
     if (usePdfCanvas && pageErrored) {
+      // Ultimate self-healing fallback: embed the browser's native PDF renderer directly for this page
+      // inside the 3D book slot so even exotic XFA/encrypted-filter PDFs NEVER show a blank white page!
+      if (hasPdfBinary && activePdfUrl) {
+        return (
+          <div className="w-full h-full flex flex-col bg-white relative overflow-hidden">
+            <iframe
+              src={`${activePdfUrl}#page=${pageNumber}&toolbar=0&navpanes=0&view=Fit`}
+              title={`${document.title} - Trang ${pageNumber}`}
+              className="w-full h-full border-0 bg-white"
+            />
+            <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between pointer-events-none">
+              <span className="text-[10px] font-mono text-slate-700 bg-white/90 px-2 py-0.5 rounded shadow-sm">
+                Trang {pageNumber} / {effectiveTotalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setViewMode('native_pdf')}
+                className="pointer-events-auto px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-bold shadow cursor-pointer"
+              >
+                Mở Toàn Màn Hình PDF
+              </button>
+            </div>
+          </div>
+        );
+      }
+
       const fallbackText = textPages[pageNumber - 1];
       if (fallbackText && fallbackText.content) {
         return renderTextPageContent(pageNumber, isRightSide);

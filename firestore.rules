@@ -1,0 +1,391 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVES ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdminEmail() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'tongthienminh28@gmail.com' ||
+        request.auth.token.email == 'nguyenthetai0309@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdminEmail() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'school', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('school' in data) || (data.school is string && data.school.size() <= 180))
+        && data.role is string && data.role in ['user', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data, examId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'subject', 'examType',
+          'timeMinutes', 'totalPoints', 'questions', 'visibility',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'subject', 'examType',
+          'timeMinutes', 'totalPoints', 'description', 'questions',
+          'visibility', 'createdByUid', 'createdBy', 'createdAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == examId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.category is string && data.category in ['thptqg', 'vact', 'hsg', 'practice_quiz']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.examType is string && data.examType in ['practice', 'official']
+        && data.timeMinutes is number && data.timeMinutes >= 0 && data.timeMinutes <= 600
+        && data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 2000
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && data.questions is list && data.questions.size() <= 150
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && data.visibility is string && data.visibility == 'public'
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 150))
+        && (!('createdAtMs' in data) || data.createdAtMs is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data, docId) {
+      return data.keys().hasAll([
+          'id', 'title', 'subject', 'category', 'author', 'fileType',
+          'totalPageCount', 'hasCloudPdf', 'pdfChunkCount', 'readCount',
+          'visibility', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'subject', 'category', 'author', 'description',
+          'coverImageUrl', 'fileType', 'fileSizeMb', 'totalPageCount',
+          'totalPages', 'outline', 'pages', 'hasCloudPdf', 'pdfChunkCount',
+          'readCount', 'visibility', 'uploadedByUid', 'uploadedBy',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.category is string && data.category in ['ebook', 'quick_formula', 'past_paper', 'essay_guide', 'theory']
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 200000))
+        && data.fileType is string && data.fileType in ['pdf', 'docx', 'markdown', 'text']
+        && (!('fileSizeMb' in data) || (data.fileSizeMb is number && data.fileSizeMb >= 0 && data.fileSizeMb <= 500))
+        && data.totalPageCount is number && data.totalPageCount >= 1 && data.totalPageCount <= 5000
+        && (!('totalPages' in data) || (data.totalPages is number && data.totalPages >= 1 && data.totalPages <= 5000))
+        && (!('outline' in data) || (data.outline is list && data.outline.size() <= 100 && (data.outline.size() == 0 || data.outline[0] is map)))
+        && (!('pages' in data) || (data.pages is list && data.pages.size() <= 200 && (data.pages.size() == 0 || data.pages[0] is map)))
+        && data.hasCloudPdf is bool
+        && data.pdfChunkCount is number && data.pdfChunkCount >= 0 && data.pdfChunkCount <= 120
+        && data.readCount is number && data.readCount >= 0 && data.readCount <= 10000000
+        && data.visibility is string && data.visibility == 'public'
+        && data.uploadedByUid is string && isValidId(data.uploadedByUid)
+        && (!('uploadedBy' in data) || (data.uploadedBy is string && data.uploadedBy.size() <= 160))
+        && (!('createdAtMs' in data) || data.createdAtMs is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPdfChunk(data, docId) {
+      return data.keys().hasAll([
+          'docId', 'chunkIndex', 'totalChunks', 'data',
+          'visibility', 'uploadedByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'docId', 'chunkIndex', 'totalChunks', 'data',
+          'visibility', 'uploadedByUid', 'createdAt'
+        ])
+        && data.docId is string && data.docId == docId && isValidId(data.docId)
+        && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < 120
+        && data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 120
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 650000
+        && data.visibility is string && data.visibility == 'public'
+        && data.uploadedByUid is string && isValidId(data.uploadedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAttempt(data, attemptId) {
+      return data.keys().hasAll([
+          'id', 'examId', 'examTitle', 'examType', 'category', 'subject',
+          'userId', 'userName', 'score', 'maxScore', 'timeSpentSeconds',
+          'submittedAt', 'isPublicLeaderboard', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'examId', 'examTitle', 'examType', 'category', 'subject',
+          'userId', 'userName', 'userSchool', 'score', 'maxScore',
+          'rawScore', 'maxPossibleScore', 'timeSpentSeconds', 'submittedAt',
+          'officialLeaderboardUnlockAt', 'isPublicLeaderboard', 'createdAt'
+        ])
+        && data.id is string && data.id == attemptId && isValidId(data.id)
+        && data.examId is string && isValidId(data.examId)
+        && data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 300
+        && data.examType is string && data.examType in ['practice', 'official']
+        && data.category is string && data.category in ['thptqg', 'vact', 'hsg', 'practice_quiz']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.userId is string && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && (!('userSchool' in data) || (data.userSchool is string && data.userSchool.size() <= 180))
+        && data.score is number && data.score >= 0 && data.score <= 2000
+        && data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 2000
+        && (!('rawScore' in data) || data.rawScore is number)
+        && (!('maxPossibleScore' in data) || data.maxPossibleScore is number)
+        && data.timeSpentSeconds is number && data.timeSpentSeconds >= 0 && data.timeSpentSeconds <= 86400
+        && data.submittedAt is number
+        && (!('officialLeaderboardUnlockAt' in data) || data.officialLeaderboardUnlockAt is number)
+        && data.isPublicLeaderboard is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSchedule(data, scheduleId) {
+      return data.keys().hasAll([
+          'id', 'name', 'shortName', 'targetDateTime',
+          'visibility', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'shortName', 'targetDateTime', 'description',
+          'color', 'visibility', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == scheduleId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 50
+        && data.targetDateTime is string && data.targetDateTime.size() >= 1 && data.targetDateTime.size() <= 64
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 40))
+        && data.visibility is string && data.visibility == 'public'
+        && data.updatedByUid is string && isValidId(data.updatedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTIONS ====================
+
+    // Trusted Admin Registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Users (Public Non-PII Profile + Private PII Subcollection)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming(), userId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'user' || isAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'school', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{infoId} {
+        allow get: if isValidId(userId) && isValidId(infoId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(infoId)
+          && isValidUserPrivate(incoming(), userId)
+          && isOwner(userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(infoId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(infoId) && isAdmin();
+      }
+    }
+
+    // Shared Published Exams Catalog
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(examId)
+        && isValidExam(incoming(), examId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(examId)
+        && isValidExam(incoming(), examId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(examId) && isAdmin();
+    }
+
+    // Shared 3D E-Book & Study Library
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && isValidDocument(incoming(), docId)
+        && incoming().uploadedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(docId)
+        && isValidDocument(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isVerifiedUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readCount', 'updatedAt'])
+            && incoming().readCount == existing().readCount + 1
+          )
+        );
+      allow delete: if isValidId(docId) && isAdmin();
+
+      // Master Gate Subcollection: Chunked PDF Binary Data for 3D Reader
+      match /pdfChunks/{chunkId} {
+        allow get: if isValidId(docId)
+          && isValidId(chunkId)
+          && (existing().visibility == 'public' || isAdmin())
+          && (get(/databases/$(database)/documents/documents/$(docId)).data.visibility == 'public' || isAdmin());
+        allow list: if isValidId(docId)
+          && (existing().visibility == 'public' || isAdmin())
+          && (get(/databases/$(database)/documents/documents/$(docId)).data.visibility == 'public' || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(docId)
+          && isValidId(chunkId)
+          && isValidPdfChunk(incoming(), docId)
+          && incoming().uploadedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/documents/$(docId));
+        allow update: if isVerifiedUser()
+          && isValidId(docId)
+          && isValidId(chunkId)
+          && isValidPdfChunk(incoming(), docId)
+          && incoming().docId == existing().docId
+          && incoming().uploadedByUid == existing().uploadedByUid
+          && incoming().createdAt == existing().createdAt
+          && isAdmin();
+        allow delete: if isValidId(docId) && isValidId(chunkId) && isAdmin();
+      }
+    }
+
+    // Student Exam Attempts & Leaderboard (PII-Free)
+    match /attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && (
+        existing().isPublicLeaderboard == true ||
+        (isSignedIn() && existing().userId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if existing().isPublicLeaderboard == true ||
+        (isSignedIn() && existing().userId == request.auth.uid) ||
+        isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(attemptId)
+        && isValidAttempt(incoming(), attemptId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(attemptId)
+        && isValidAttempt(incoming(), attemptId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isValidId(attemptId) && isAdmin();
+    }
+
+    // Shared Official Exam Countdown Schedules
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming(), scheduleId)
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming(), scheduleId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(scheduleId) && isAdmin();
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Exam, ExamAttempt, Question, User, RubricStep, ExamNotification, ExamCategory, AiProvider, AiTier } from '../types';
 import { StorageService } from '../services/storage';
+import { CloudSyncService } from '../services/cloudSync';
 import { MathText } from './MathText';
 import { MathDiagram } from './MathDiagram';
 import { VietnamBioClock } from './VietnamBioClock';
@@ -10,7 +11,7 @@ import {
   ShieldCheck, Upload, Sparkles, FileText, CheckCircle2, 
   Trash2, Plus, Brain, AlertTriangle, Eye, Clock, Users, BookOpen, Search, RefreshCw,
   Mail, Send, Bell, Check, Info, Award, FileCode, FileImage, X, Zap, Edit3, Image as ImageIcon, Wand2, Copy,
-  BarChart3, TrendingDown, TrendingUp, Target, Activity, CalendarCheck, Calendar, Key, Cpu
+  BarChart3, TrendingDown, TrendingUp, Target, Activity, CalendarCheck, Calendar, Key, Cpu, Cloud
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -91,6 +92,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [manageExamSearch, setManageExamSearch] = useState('');
   const [manageExamCategoryFilter, setManageExamCategoryFilter] = useState<'all' | ExamCategory>('all');
   const [confirmDeleteExamId, setConfirmDeleteExamId] = useState<string | null>(null);
+
+  // Firebase Cloud Sync for Admin -> Student visibility across all devices
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [cloudSyncMsg, setCloudSyncMsg] = useState<string | null>(null);
+  const [isCloudAdminLinked, setIsCloudAdminLinked] = useState<boolean>(
+    () => CloudSyncService.getCloudAuthStatus().isCloudAdmin
+  );
+
+  const handleAdminCloudSync = async () => {
+    setIsCloudSyncing(true);
+    setCloudSyncMsg('Đang kiểm tra kết nối đám mây...');
+    try {
+      let status = CloudSyncService.getCloudAuthStatus();
+      if (!status.isCloudAdmin) {
+        setCloudSyncMsg('Vui lòng chọn tài khoản Google Quản Trị Viên trong cửa sổ bật lên...');
+        await CloudSyncService.signInWithGoogle();
+        status = CloudSyncService.getCloudAuthStatus();
+        setIsCloudAdminLinked(status.isCloudAdmin);
+      }
+      if (!status.isCloudAdmin) {
+        setCloudSyncMsg('Tài khoản Google vừa chọn chưa thuộc danh sách Quản Trị Viên.');
+        return;
+      }
+      const res = await StorageService.syncAllLocalAdminDataToCloud((msg) => {
+        setCloudSyncMsg(msg);
+      });
+      setCloudSyncMsg(
+        `Đã đồng bộ xong lên đám mây (${res.examsSynced} đề thi mới, ${res.docsSynced} sách 3D mới). Toàn bộ thí sinh đều đã nhìn thấy!`
+      );
+      onExamsUpdated();
+    } catch (err: any) {
+      setCloudSyncMsg('Lỗi đồng bộ đám mây: ' + (err?.message || 'Vui lòng thử lại.'));
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
 
   const notifications = StorageService.getNotifications();
 
@@ -952,7 +989,35 @@ D. I(-1; -2; -3)`);
             <Key className="w-4 h-4 text-sky-400" />
             <span>Biến Môi Trường (Env)</span>
           </button>
+
+          <button
+            onClick={handleAdminCloudSync}
+            disabled={isCloudSyncing}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500/30 flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:opacity-60"
+            title="Đồng bộ tất cả đề thi và sách 3D lên đám mây để mọi tài khoản thí sinh đều thấy"
+          >
+            <Cloud className="w-4 h-4 text-emerald-300" />
+            <span>
+              {isCloudSyncing
+                ? 'Đang đồng bộ đám mây...'
+                : isCloudAdminLinked
+                ? 'Đồng Bộ Đề & Sách 3D Cho Thí Sinh'
+                : 'Kết Nối Google & Đồng Bộ Cho Thí Sinh'}
+            </span>
+          </button>
         </div>
+        {cloudSyncMsg && (
+          <div className="mt-2 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between gap-2">
+            <span>{cloudSyncMsg}</span>
+            <button
+              type="button"
+              onClick={() => setCloudSyncMsg(null)}
+              className="text-emerald-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Tab Switcher */}
         <div className="flex items-center gap-1.5 p-1 bg-slate-950/80 rounded-2xl border border-slate-800 w-full md:w-auto overflow-x-auto">

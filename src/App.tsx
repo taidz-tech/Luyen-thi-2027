@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { User, Exam, ExamAttempt, StudentAnswerValue, ExamNotification } from './types';
 import { StorageService } from './services/storage';
+import { auth, isBootstrappedAdminEmail } from './services/firebase';
+import { CloudSyncService } from './services/cloudSync';
 import { ParticlesBackground } from './components/ParticlesBackground';
 import { AuthScreen } from './components/AuthScreen';
 import { Header } from './components/Header';
@@ -42,7 +45,9 @@ export default function App() {
   // Result modal state
   const [activeResultAttempt, setActiveResultAttempt] = useState<ExamAttempt | null>(null);
 
-  // Initial load & live sync across admin and candidate views
+  const autoMigratedUidRef = useRef<string | null>(null);
+
+  // Initial load & live real-time sync (Firebase Firestore + localStorage + IndexedDB)
   useEffect(() => {
     StorageService.init();
     setCurrentUser(StorageService.getCurrentUser());
@@ -54,9 +59,41 @@ export default function App() {
 
     window.addEventListener('vact_exams_updated', handleSync);
     window.addEventListener('storage', handleSync);
+
+    // Subscribe to real-time shared cloud catalog so EVERY student on ANY device sees Admin's exams & 3D E-Books immediately
+    const unsubExams = CloudSyncService.subscribePublicExams((cloudExams) => {
+      StorageService.mergeCloudExams(cloudExams);
+    });
+    const unsubDocs = CloudSyncService.subscribePublicDocuments((cloudDocs) => {
+      StorageService.mergeCloudDocuments(cloudDocs);
+    });
+    const unsubAttempts = CloudSyncService.subscribePublicAttempts((cloudAttempts) => {
+      StorageService.mergeCloudAttempts(cloudAttempts);
+    });
+    const unsubSchedules = CloudSyncService.subscribePublicSchedules((cloudSchedules) => {
+      StorageService.mergeCloudSchedules(cloudSchedules);
+    });
+
+    // Listen for Firebase Google Auth state & auto-sync Admin's existing local exams/3D ebooks once
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email)) {
+        if (autoMigratedUidRef.current !== fbUser.uid) {
+          autoMigratedUidRef.current = fbUser.uid;
+          StorageService.syncAllLocalAdminDataToCloud().catch((err) => {
+            console.warn('Auto cloud sync notice:', err);
+          });
+        }
+      }
+    });
+
     return () => {
       window.removeEventListener('vact_exams_updated', handleSync);
       window.removeEventListener('storage', handleSync);
+      unsubExams();
+      unsubDocs();
+      unsubAttempts();
+      unsubSchedules();
+      unsubAuth();
     };
   }, []);
 

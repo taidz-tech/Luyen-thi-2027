@@ -1,5 +1,6 @@
 import { Exam, ExamAttempt, Question, User, QuestionResultBreakdown, ExamNotification, ExamCategory, ErrorNotebookItem, KnowledgeTopic, StudyDocument, DocumentPage, DailyAttendanceRecord, ExamScheduleItem, EnvConfig } from '../types';
 import { IndexedDbStorage } from './indexedDbStorage';
+import { CloudSyncService } from './cloudSync';
 
 export const ADMIN_CREDENTIALS = {
   email: 'nguyenthetai0309@gmail.com',
@@ -13,6 +14,7 @@ const STORAGE_KEYS = {
   USERS: 'vact_users_db',
   EXAMS: 'vact_exams_db',
   DELETED_EXAMS: 'vact_deleted_exam_ids',
+  DELETED_DOCS: 'vact_deleted_doc_ids',
   ATTEMPTS: 'vact_attempts_db',
   NOTIFICATIONS: 'vact_notifications_db',
   ERROR_NOTEBOOK: 'vact_error_notebook',
@@ -21,6 +23,13 @@ const STORAGE_KEYS = {
   EXAM_SCHEDULES: 'vact_exam_schedules_config',
   ENV_CONFIG: 'vact_env_config',
 };
+
+// In-memory merged caches hydrated from Firebase Firestore & IndexedDB (never constrained by 5MB localStorage limit)
+let cloudExamsCache: Exam[] = [];
+let indexedDbExamsCache: Exam[] = [];
+let cloudDocumentsCache: StudyDocument[] = [];
+let indexedDbDocumentsCache: StudyDocument[] = [];
+let cloudAttemptsCache: ExamAttempt[] = [];
 
 export const DEFAULT_EXAM_SCHEDULES: ExamScheduleItem[] = [
   {
@@ -832,45 +841,124 @@ export const StorageService = {
       }
     } catch {}
 
-    // Hydrate study documents from IndexedDB asynchronously
+    // Hydrate study documents from IndexedDB asynchronously into in-memory cache so large books NEVER vanish
     IndexedDbStorage.getAllDocuments().then((idbDocs) => {
       if (idbDocs && idbDocs.length > 0) {
-        const current = this.getDocuments();
-        const map = new Map(current.map(d => [d.id, d]));
-        let hasNew = false;
-        for (const idbDoc of idbDocs) {
-          if (!map.has(idbDoc.id)) {
-            current.unshift(idbDoc);
-            hasNew = true;
-          }
-        }
-        if (hasNew) {
-          window.dispatchEvent(new CustomEvent('vact_documents_updated'));
-        }
+        indexedDbDocumentsCache = idbDocs;
+        window.dispatchEvent(new CustomEvent('vact_documents_updated'));
       }
     }).catch(() => {});
 
-    // Hydrate exams from IndexedDB asynchronously
+    // Hydrate exams from IndexedDB asynchronously into in-memory cache
     IndexedDbStorage.getAllExams().then((idbExams) => {
       if (idbExams && idbExams.length > 0) {
-        const deletedIds = this.getDeletedExamIds();
-        const current = this.getExams();
-        const map = new Map(current.map(e => [e.id, e]));
-        let hasNew = false;
-        for (const idbExam of idbExams) {
-          if (!deletedIds.includes(idbExam.id) && !map.has(idbExam.id)) {
-            current.unshift(idbExam);
-            hasNew = true;
-          }
-        }
-        if (hasNew) {
-          try {
-            localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(current));
-          } catch {}
-          window.dispatchEvent(new CustomEvent('vact_exams_updated'));
-        }
+        indexedDbExamsCache = idbExams;
+        window.dispatchEvent(new CustomEvent('vact_exams_updated'));
       }
     }).catch(() => {});
+  },
+
+  setCloudUserSession(user: User) {
+    this.setCurrentUser(user);
+    if (user.role === 'user') {
+      try {
+        const users = this.getUsers();
+        const idx = users.findIndex((u) => u.email.toLowerCase() === user.email.toLowerCase());
+        if (idx >= 0) {
+          users[idx] = { ...users[idx], name: user.name, school: user.school || users[idx].school };
+        } else {
+          users.push(user);
+        }
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+      } catch {}
+    }
+  },
+
+  mergeCloudExams(cloudExams: Exam[]) {
+    cloudExamsCache = cloudExams || [];
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { source: 'cloud' } }));
+    }
+  },
+
+  mergeCloudDocuments(cloudDocs: StudyDocument[]) {
+    cloudDocumentsCache = cloudDocs || [];
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_documents_updated', { detail: { source: 'cloud' } }));
+    }
+  },
+
+  mergeCloudAttempts(cloudAttempts: ExamAttempt[]) {
+    cloudAttemptsCache = cloudAttempts || [];
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { source: 'cloud_attempts' } }));
+    }
+  },
+
+  mergeCloudSchedules(schedules: ExamScheduleItem[]) {
+    if (!schedules || schedules.length === 0) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(schedules));
+    } catch {}
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_exam_schedules_updated'));
+    }
+  },
+
+  /**
+   * Migrates ALL existing locally-saved admin exams and 3D E-Books (including IndexedDB PDF blobs)
+   * up into Firebase Firestore so every student account on every device sees them immediately.
+   */
+  async syncAllLocalAdminDataToCloud(
+    onProgress?: (msg: string) => void
+  ): Promise<{ examsSynced: number; docsSynced: number; skippedSeed: number }> {
+    const status = CloudSyncService.getCloudAuthStatus();
+    if (!status.isCloudAdmin) {
+      throw new Error('Vui lòng đăng nhập bằng tài khoản Google Quản Trị Viên trước khi đồng bộ.');
+    }
+
+    const seedExamIds = new Set(INITIAL_EXAMS.map((e) => e.id));
+    const seedDocIds = new Set(INITIAL_DOCUMENTS.map((d) => d.id));
+    const cloudExamIds = new Set(cloudExamsCache.map((e) => e.id));
+    const cloudDocIds = new Set(cloudDocumentsCache.map((d) => d.id));
+
+    const allExams = this.getExams();
+    const allDocs = this.getDocuments();
+
+    let examsSynced = 0;
+    let docsSynced = 0;
+    let skippedSeed = 0;
+
+    // Sync custom exams (and any modified exams not yet in cloud)
+    const examsToSync = allExams.filter((e) => !seedExamIds.has(e.id) || !cloudExamIds.has(e.id));
+    for (let i = 0; i < examsToSync.length; i++) {
+      const exam = examsToSync[i];
+      if (seedExamIds.has(exam.id)) {
+        skippedSeed++;
+        continue;
+      }
+      onProgress?.(`Đang đồng bộ đề thi (${i + 1}/${examsToSync.length}): ${exam.title}`);
+      const res = await CloudSyncService.publishExamToCloud(exam);
+      if (res.synced) examsSynced++;
+    }
+
+    // Sync custom 3D E-Books (including their native PDF Blob from IndexedDB!)
+    const docsToSync = allDocs.filter((d) => !seedDocIds.has(d.id) && !cloudDocIds.has(d.id));
+    for (let i = 0; i < docsToSync.length; i++) {
+      const docItem = docsToSync[i];
+      onProgress?.(`Đang đồng bộ sách 3D (${i + 1}/${docsToSync.length}): ${docItem.title}`);
+      let pdfBlob: Blob | null = null;
+      if (docItem.fileType === 'pdf') {
+        pdfBlob = await IndexedDbStorage.getPdfBlob(docItem.id);
+      }
+      const res = await CloudSyncService.publishDocumentToCloud(docItem, pdfBlob, (_pct, label) => {
+        onProgress?.(`${docItem.title}: ${label}`);
+      });
+      if (res.synced) docsSynced++;
+    }
+
+    onProgress?.(`Hoàn tất đồng bộ đám mây (${examsSynced} đề thi, ${docsSynced} sách 3D).`);
+    return { examsSynced, docsSynced, skippedSeed };
   },
 
   getCurrentUser(): User | null {
@@ -959,13 +1047,41 @@ export const StorageService = {
 
   logout() {
     this.setCurrentUser(null);
+    void CloudSyncService.signOutCloud();
+  },
+
+  getDeletedDocIds(): string[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.DELETED_DOCS);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
   },
 
   getExams(): Exam[] {
-    const deletedIds = this.getDeletedExamIds();
-    const raw = localStorage.getItem(STORAGE_KEYS.EXAMS);
-    const exams: Exam[] = raw ? JSON.parse(raw) : INITIAL_EXAMS;
-    return exams.filter((e) => !deletedIds.includes(e.id));
+    const deletedIds = new Set(this.getDeletedExamIds());
+    let localExams: Exam[] = [];
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.EXAMS);
+      localExams = raw ? JSON.parse(raw) : INITIAL_EXAMS;
+    } catch {
+      localExams = INITIAL_EXAMS;
+    }
+
+    // Merge Cloud (highest priority) + IndexedDB + localStorage cleanly without duplicates
+    const mergedMap = new Map<string, Exam>();
+    for (const e of cloudExamsCache) {
+      if (e && e.id && !deletedIds.has(e.id)) mergedMap.set(e.id, e);
+    }
+    for (const e of indexedDbExamsCache) {
+      if (e && e.id && !deletedIds.has(e.id) && !mergedMap.has(e.id)) mergedMap.set(e.id, e);
+    }
+    for (const e of localExams) {
+      if (e && e.id && !deletedIds.has(e.id) && !mergedMap.has(e.id)) mergedMap.set(e.id, e);
+    }
+
+    return Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   },
 
   getExamById(id: string): Exam | undefined {
@@ -974,9 +1090,11 @@ export const StorageService = {
 
   saveExam(exam: Exam): { exam: Exam; notificationDispatched?: ExamNotification } {
     exam.updatedAt = Date.now();
+    if (!exam.createdAt) exam.createdAt = Date.now();
 
     // 1. Immediately backup to IndexedDB (unlimited quota, supports large SVG diagrams & hundreds of questions)
     try {
+      indexedDbExamsCache = [exam, ...indexedDbExamsCache.filter((e) => e.id !== exam.id)];
       IndexedDbStorage.saveExam(exam);
     } catch (e) {
       console.warn('IndexedDB saveExam warning:', e);
@@ -1011,7 +1129,12 @@ export const StorageService = {
       }
     }
 
-    // 5. Dispatch custom event and storage event so Admin and Candidate views update instantly
+    // 5. Sync to Firebase Firestore so ALL student accounts on ALL devices see this exam immediately
+    CloudSyncService.publishExamToCloud(exam).catch((cloudErr) => {
+      console.warn('Cloud exam sync notice:', cloudErr);
+    });
+
+    // 6. Dispatch custom event so Admin and Candidate views update instantly
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { examId: exam.id, action: 'save' } }));
     }
@@ -1027,7 +1150,9 @@ export const StorageService = {
   },
 
   deleteExam(id: string) {
-    // 1. Remove from IndexedDB
+    // 1. Remove from IndexedDB & memory caches
+    indexedDbExamsCache = indexedDbExamsCache.filter((e) => e.id !== id);
+    cloudExamsCache = cloudExamsCache.filter((e) => e.id !== id);
     try {
       IndexedDbStorage.deleteExam(id);
     } catch {}
@@ -1041,21 +1166,40 @@ export const StorageService = {
       } catch {}
     }
 
-    // 3. Remove from active exams
+    // 3. Remove from active localStorage exams
     const exams = this.getExams().filter(e => e.id !== id);
     try {
       localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(exams));
     } catch {}
 
-    // 4. Dispatch sync events
+    // 4. Delete from Firebase Firestore if Admin is cloud-authenticated
+    CloudSyncService.deleteExamFromCloud(id).catch((err) => {
+      console.warn('Cloud exam delete notice:', err);
+    });
+
+    // 5. Dispatch sync events
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { examId: id, action: 'delete' } }));
     }
   },
 
   getAttempts(): ExamAttempt[] {
-    const raw = localStorage.getItem(STORAGE_KEYS.ATTEMPTS);
-    return raw ? JSON.parse(raw) : [];
+    let localAttempts: ExamAttempt[] = [];
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.ATTEMPTS);
+      localAttempts = raw ? JSON.parse(raw) : [];
+    } catch {
+      localAttempts = [];
+    }
+
+    const merged = new Map<string, ExamAttempt>();
+    for (const a of localAttempts) {
+      if (a && a.id) merged.set(a.id, a);
+    }
+    for (const a of cloudAttemptsCache) {
+      if (a && a.id && !merged.has(a.id)) merged.set(a.id, a);
+    }
+    return Array.from(merged.values()).sort((a, b) => b.submittedAt - a.submittedAt);
   },
 
   saveAttempt(attempt: ExamAttempt) {
@@ -1067,7 +1211,10 @@ export const StorageService = {
     }
     const attempts = this.getAttempts();
     attempts.unshift(attempt);
-    localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify(attempts));
+    try {
+      localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify(attempts));
+    } catch {}
+    CloudSyncService.saveAttemptToCloud(attempt).catch(() => {});
 
     // Auto-record daily study attendance for this candidate
     try {
@@ -1451,30 +1598,59 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
 
   // --- Study Document & Realistic E-Book Management ---
   getDocuments(): StudyDocument[] {
+    const deletedDocIds = new Set(this.getDeletedDocIds());
+    let localDocs: StudyDocument[] = [];
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.STUDY_DOCUMENTS);
-      const docs: StudyDocument[] = raw ? JSON.parse(raw) : INITIAL_DOCUMENTS;
-      return docs;
+      localDocs = raw ? JSON.parse(raw) : INITIAL_DOCUMENTS;
     } catch {
-      return INITIAL_DOCUMENTS;
+      localDocs = INITIAL_DOCUMENTS;
     }
+
+    // Merge Cloud (highest priority) + IndexedDB + localStorage cleanly without duplicates
+    const mergedMap = new Map<string, StudyDocument>();
+    for (const d of cloudDocumentsCache) {
+      if (d && d.id && !deletedDocIds.has(d.id)) mergedMap.set(d.id, d);
+    }
+    for (const d of indexedDbDocumentsCache) {
+      if (d && d.id && !deletedDocIds.has(d.id) && !mergedMap.has(d.id)) mergedMap.set(d.id, d);
+    }
+    for (const d of localDocs) {
+      if (d && d.id && !deletedDocIds.has(d.id) && !mergedMap.has(d.id)) mergedMap.set(d.id, d);
+    }
+
+    return Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   },
 
-  async saveDocument(doc: StudyDocument, pdfBlob?: Blob | null): Promise<void> {
-    // 1. Save full document (with native PDF Blob) to IndexedDB
+  async saveDocument(
+    doc: StudyDocument,
+    pdfBlob?: Blob | null,
+    onProgress?: (percent: number, label: string) => void
+  ): Promise<{ cloudSynced: boolean; reason?: string }> {
+    // 1. Save full document (with native PDF Blob) to IndexedDB & in-memory cache
+    indexedDbDocumentsCache = [doc, ...indexedDbDocumentsCache.filter((d) => d.id !== doc.id)];
     try {
       await IndexedDbStorage.saveFullDocument(doc, pdfBlob);
     } catch (e) {
       console.warn('Error saving document to IndexedDB:', e);
     }
 
-    // 2. Save lightweight metadata in localStorage (never store binary payloads in localStorage)
+    // Remove from deleted blacklist if re-added
+    try {
+      const deletedDocIds = this.getDeletedDocIds().filter((id) => id !== doc.id);
+      localStorage.setItem(STORAGE_KEYS.DELETED_DOCS, JSON.stringify(deletedDocIds));
+    } catch {}
+
+    // 2. Save lightweight metadata in localStorage (strip heavy thumbnails/binaries so quota NEVER fails)
     try {
       const docs = this.getDocuments();
       const safeDoc: StudyDocument = { ...doc };
       delete safeDoc.pdfDataUrl;
       if (safeDoc.fileUrl && safeDoc.fileUrl.length > 20000) {
         delete safeDoc.fileUrl;
+      }
+      if (safeDoc.coverImageUrl && safeDoc.coverImageUrl.length > 60000) {
+        safeDoc.coverImageUrl = 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80';
       }
 
       const idx = docs.findIndex((d) => d.id === safeDoc.id);
@@ -1489,10 +1665,29 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
       console.warn('localStorage quota warning for study documents (safely saved in IndexedDB):', storageErr);
     }
 
+    // 3. Publish metadata + chunked PDF binary to Firebase Firestore so ALL student accounts see it live!
+    let cloudResult: { synced: boolean; reason?: string } = { synced: false };
+    try {
+      cloudResult = await CloudSyncService.publishDocumentToCloud(doc, pdfBlob, onProgress);
+    } catch (cloudErr: any) {
+      console.warn('Cloud document publish notice:', cloudErr);
+      cloudResult = { synced: false, reason: cloudErr?.message };
+    }
+
     window.dispatchEvent(new CustomEvent('vact_documents_updated'));
+    return { cloudSynced: cloudResult.synced, reason: cloudResult.reason };
   },
 
   async deleteDocument(id: string): Promise<void> {
+    indexedDbDocumentsCache = indexedDbDocumentsCache.filter((d) => d.id !== id);
+    cloudDocumentsCache = cloudDocumentsCache.filter((d) => d.id !== id);
+    try {
+      const deletedDocIds = this.getDeletedDocIds();
+      if (!deletedDocIds.includes(id)) {
+        deletedDocIds.push(id);
+        localStorage.setItem(STORAGE_KEYS.DELETED_DOCS, JSON.stringify(deletedDocIds));
+      }
+    } catch {}
     try {
       await IndexedDbStorage.deleteDocument(id);
     } catch (e) {
@@ -1504,14 +1699,35 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
     } catch (e) {
       console.warn('localStorage delete error:', e);
     }
+    CloudSyncService.deleteDocumentFromCloud(id).catch((err) => {
+      console.warn('Cloud document delete notice:', err);
+    });
     window.dispatchEvent(new CustomEvent('vact_documents_updated'));
   },
 
   async getDocumentPdf(id: string): Promise<string | null> {
-    // Check if doc in memory or localStorage already has it
+    // 1. Check inline pdfDataUrl
     const local = this.getDocuments().find(d => d.id === id);
     if (local && local.pdfDataUrl) return local.pdfDataUrl;
-    return await IndexedDbStorage.getPdfDataUrl(id);
+
+    // 2. Check fast local IndexedDB cache
+    const localIdbUrl = await IndexedDbStorage.getPdfDataUrl(id);
+    if (localIdbUrl) return localIdbUrl;
+
+    // 3. Stream chunked PDF from Firebase Firestore (for students opening Admin's 3D books on any device!)
+    try {
+      const cloudBlob = await CloudSyncService.fetchCloudPdfBlob(id);
+      if (cloudBlob && cloudBlob.size > 0) {
+        if (local) {
+          await IndexedDbStorage.saveFullDocument(local, cloudBlob);
+          return await IndexedDbStorage.getPdfDataUrl(id);
+        }
+        return URL.createObjectURL(cloudBlob);
+      }
+    } catch (err) {
+      console.warn('Cloud PDF stream fallback notice:', err);
+    }
+    return null;
   },
 
   incrementDocumentReadCount(id: string): void {
@@ -1701,6 +1917,7 @@ Hãy dành 15-30 phút làm ngay 1 bài thi hoặc luyện tập chuyên đề �
 
   saveExamSchedules(schedules: ExamScheduleItem[]): void {
     localStorage.setItem(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(schedules));
+    CloudSyncService.saveSchedulesToCloud(schedules).catch(() => {});
     window.dispatchEvent(new CustomEvent('vact_exam_schedules_updated'));
   },
 

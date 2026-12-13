@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { StorageService } from '../services/storage';
+import { CloudSyncService } from '../services/cloudSync';
 import { User } from '../types';
-import { GraduationCap, Lock, Mail, User as UserIcon, School, Sparkles, ArrowRight, CheckCircle2, AlertCircle, Shield } from 'lucide-react';
+import { GraduationCap, Lock, Mail, User as UserIcon, School, Sparkles, ArrowRight, CheckCircle2, AlertCircle, Shield, Cloud } from 'lucide-react';
 
 interface AuthScreenProps {
   onSuccess: (user: User) => void;
@@ -19,6 +20,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
 
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setGoogleLoading(true);
+    try {
+      const cloudUser = await CloudSyncService.signInWithGoogle();
+      StorageService.setCloudUserSession(cloudUser);
+      setSuccessMsg(
+        cloudUser.role === 'admin'
+          ? 'Đăng nhập Quản Trị Viên Google thành công! Đang đồng bộ đề thi & sách 3D lên đám mây...'
+          : 'Đăng nhập Google thành công! Đang mở kho đề & sách 3D...'
+      );
+      setTimeout(() => onSuccess(cloudUser), 350);
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('popup-closed-by-user')) {
+        setError('Bạn đã đóng cửa sổ đăng nhập Google. Vui lòng thử lại.');
+      } else {
+        setError('Không thể đăng nhập bằng Google lúc này: ' + (msg || 'Vui lòng thử lại.'));
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,6 +156,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
               <span>{successMsg}</span>
             </div>
           )}
+
+          {/* Google Cloud Sign-In (Primary for Admin Cloud Sync & Instant Student Access) */}
+          <div className="mb-5">
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={googleLoading}
+              className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-sm shadow-lg transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+            >
+              <Cloud className="w-4 h-4 text-sky-600" />
+              <span>
+                {googleLoading
+                  ? 'Đang kết nối tài khoản Google...'
+                  : 'Đăng Nhập Nhanh Bằng Google (Đồng Bộ Đám Mây)'}
+              </span>
+            </button>
+            <div className="flex items-center gap-3 my-4">
+              <div className="h-px flex-1 bg-slate-800" />
+              <span className="text-[11px] text-slate-500 font-medium">hoặc dùng Email & Mật khẩu</span>
+              <div className="h-px flex-1 bg-slate-800" />
+            </div>
+          </div>
 
           {/* Login Form */}
           {tab === 'login' ? (

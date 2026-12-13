@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted RBAC administrator registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII display profile for a student or administrator.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "school": { "type": "string", "maxLength": 180 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "PII-isolated private contact record (email) readable only by the owner or an admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "ExamRecord": {
+      "title": "ExamRecord",
+      "description": "Published THPTQG / V-ACT / HSG exam shared by administrators with all students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "category": { "type": "string", "enum": ["thptqg", "vact", "hsg", "practice_quiz"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "examType": { "type": "string", "enum": ["practice", "official"] },
+        "timeMinutes": { "type": "number" },
+        "totalPoints": { "type": "number" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "questions": { "type": "array", "description": "Bounded list of up to 150 exam questions." },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "maxLength": 150 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "subject", "examType", "timeMinutes", "totalPoints", "questions", "visibility", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StudyDocumentRecord": {
+      "title": "StudyDocumentRecord",
+      "description": "Published 3D E-Book or study guide metadata and text pages shared with all students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["ebook", "quick_formula", "past_paper", "essay_guide", "theory"] },
+        "author": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "coverImageUrl": { "type": "string", "maxLength": 200000 },
+        "fileType": { "type": "string", "enum": ["pdf", "docx", "markdown", "text"] },
+        "fileSizeMb": { "type": "number" },
+        "totalPageCount": { "type": "number" },
+        "totalPages": { "type": "number" },
+        "outline": { "type": "array", "description": "Bounded table of contents entries (max 100)." },
+        "pages": { "type": "array", "description": "Bounded text pages fallback (max 200)." },
+        "hasCloudPdf": { "type": "boolean" },
+        "pdfChunkCount": { "type": "number" },
+        "readCount": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "subject", "category", "author", "fileType", "totalPageCount", "hasCloudPdf", "pdfChunkCount", "readCount", "visibility", "uploadedByUid", "createdAt", "updatedAt"]
+    },
+    "PdfChunkRecord": {
+      "title": "PdfChunkRecord",
+      "description": "Base64 binary chunk (<600KB) of a published 3D E-Book PDF stored under documents/{docId}/pdfChunks/{chunkId}.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chunkIndex": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 650000 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "chunkIndex", "totalChunks", "data", "visibility", "uploadedByUid", "createdAt"]
+    },
+    "ExamAttemptRecord": {
+      "title": "ExamAttemptRecord",
+      "description": "Student exam submission and score record (PII-free for leaderboard display).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "examType": { "type": "string", "enum": ["practice", "official"] },
+        "category": { "type": "string", "enum": ["thptqg", "vact", "hsg", "practice_quiz"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userSchool": { "type": "string", "maxLength": 180 },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "rawScore": { "type": "number" },
+        "maxPossibleScore": { "type": "number" },
+        "timeSpentSeconds": { "type": "number" },
+        "submittedAt": { "type": "number" },
+        "officialLeaderboardUnlockAt": { "type": "number" },
+        "isPublicLeaderboard": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "examTitle", "examType", "category", "subject", "userId", "userName", "score", "maxScore", "timeSpentSeconds", "submittedAt", "isPublicLeaderboard", "createdAt"]
+    },
+    "ExamScheduleRecord": {
+      "title": "ExamScheduleRecord",
+      "description": "Admin-managed national exam countdown schedule visible to all students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "shortName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "targetDateTime": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 500 },
+        "color": { "type": "string", "maxLength": 40 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "shortName", "targetDateTime", "visibility", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator UIDs for role-based access control."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Non-PII student and administrator profile records."
+    },
+    "/users/{userId}/private/{infoId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "PII-isolated private email record accessible only to the owner or an administrator."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/ExamRecord" },
+      "description": "Published exams uploaded by admins and synced live to all student accounts."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/StudyDocumentRecord" },
+      "description": "Published 3D E-Books and study materials shared with all students."
+    },
+    "/documents/{docId}/pdfChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PdfChunkRecord" },
+      "description": "Chunked PDF binary payloads for 3D E-Book cloud streaming."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttemptRecord" },
+      "description": "Student exam attempts and leaderboard scores (PII-free)."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ExamScheduleRecord" },
+      "description": "Official exam countdown schedules managed by administrators."
+    }
+  }
+}

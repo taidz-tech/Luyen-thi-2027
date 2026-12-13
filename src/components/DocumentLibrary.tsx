@@ -1,12 +1,13 @@
 import React, { useState, useRef } from 'react';
 import { StudyDocument, User, STANDARD_SUBJECTS, DocumentPage } from '../types';
 import { StorageService } from '../services/storage';
+import { CloudSyncService } from '../services/cloudSync';
 import { PdfRendererService } from '../services/pdfRenderer';
 import { EBookReaderModal } from './EBookReaderModal';
 import { 
   BookOpen, Search, Sparkles, Download, Eye, Plus, 
   Trash2, Bookmark, FileText, CheckCircle2, 
-  Flame, Award, Layers, ChevronRight, X, Upload, FileUp, Clock, HardDrive, Check 
+  Flame, Award, Layers, ChevronRight, X, Upload, FileUp, Clock, HardDrive, Check, Cloud
 } from 'lucide-react';
 
 interface DocumentLibraryProps {
@@ -38,6 +39,8 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
   const [publishFeedback, setPublishFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [cloudSyncBanner, setCloudSyncBanner] = useState<string | null>(null);
+  const [isSyncingAll, setIsSyncingAll] = useState<boolean>(false);
 
   const [newTitle, setNewTitle] = useState<string>('');
   const [newSubject, setNewSubject] = useState<string>('Toán');
@@ -298,9 +301,18 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
         pages: finalPages,
       };
 
-      await StorageService.saveDocument(newDoc, isActualPdf ? uploadedPdfBlob : null);
+      const saveResult = await StorageService.saveDocument(
+        newDoc,
+        isActualPdf ? uploadedPdfBlob : null,
+        (_pct, label) => setPublishFeedback({ type: 'success', message: label })
+      );
       refreshDocs();
       setShowUploadModal(false);
+      if (saveResult.cloudSynced) {
+        setCloudSyncBanner(`Đã tải lên & đồng bộ đám mây sách "${newDoc.title}" — mọi tài khoản thí sinh đã có thể đọc ngay!`);
+      } else {
+        setCloudSyncBanner(`Đã lưu sách "${newDoc.title}" trên máy. Bấm "Đồng Bộ Sách 3D Lên Đám Mây" để chia sẻ sang toàn bộ tài khoản thí sinh.`);
+      }
 
       // Reset upload form
       setNewTitle('');
@@ -321,6 +333,32 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
       });
     } finally {
       setIsPublishing(false);
+    }
+  };
+
+  const handleSyncAllBooksToCloud = async () => {
+    setIsSyncingAll(true);
+    setCloudSyncBanner('Đang kết nối đám mây...');
+    try {
+      let status = CloudSyncService.getCloudAuthStatus();
+      if (!status.isCloudAdmin) {
+        setCloudSyncBanner('Vui lòng chọn tài khoản Google Quản Trị Viên trong cửa sổ vừa bật lên...');
+        await CloudSyncService.signInWithGoogle();
+        status = CloudSyncService.getCloudAuthStatus();
+      }
+      if (!status.isCloudAdmin) {
+        setCloudSyncBanner('Tài khoản Google vừa chọn chưa có quyền Quản Trị Viên.');
+        return;
+      }
+      const res = await StorageService.syncAllLocalAdminDataToCloud((msg) => setCloudSyncBanner(msg));
+      setCloudSyncBanner(
+        `Đồng bộ thành công (${res.docsSynced} sách 3D, ${res.examsSynced} đề thi)! Tất cả thí sinh đã có thể đọc và làm bài.`
+      );
+      refreshDocs();
+    } catch (err: any) {
+      setCloudSyncBanner('Không thể đồng bộ đám mây: ' + (err?.message || 'Vui lòng thử lại.'));
+    } finally {
+      setIsSyncingAll(false);
     }
   };
 
@@ -368,16 +406,39 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
             Thí sinh có thể đọc trực tiếp các cẩm nang toán học, sổ tay công thức, bài đọc hiểu tiếng Anh và tài liệu V-ACT ngay trên trình duyệt với hiệu ứng lật trang 3D sống động, phóng to thu nhỏ rõ nét, có mục lục phụ lục chuyển trang tức thì hoặc tải về máy hoàn toàn miễn phí.
           </p>
 
-          {/* Admin Upload Action Button (Admin ONLY) */}
+          {/* Admin Upload & Cloud Sync Action Buttons (Admin ONLY) */}
           {isAdmin && (
-            <div className="pt-2">
-              <button
-                onClick={() => setShowUploadModal(true)}
-                className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer transition"
-              >
-                <FileUp className="w-4 h-4" />
-                <span>Tải Sách / File PDF Từ Máy Tính (Admin)</span>
-              </button>
+            <div className="pt-2 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  onClick={() => setShowUploadModal(true)}
+                  className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer transition"
+                >
+                  <FileUp className="w-4 h-4" />
+                  <span>Tải Sách / File PDF Từ Máy Tính (Admin)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncAllBooksToCloud}
+                  disabled={isSyncingAll}
+                  className="px-4 py-2.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer transition disabled:opacity-60"
+                >
+                  <Cloud className="w-4 h-4 text-sky-300" />
+                  <span>{isSyncingAll ? 'Đang đồng bộ đám mây...' : 'Đồng Bộ Sách 3D Lên Đám Mây Cho Thí Sinh'}</span>
+                </button>
+              </div>
+              {cloudSyncBanner && (
+                <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between gap-2">
+                  <span>{cloudSyncBanner}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCloudSyncBanner(null)}
+                    className="text-emerald-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -463,7 +524,7 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
                       <img
                         src={doc.coverImageUrl}
                         alt={doc.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (
                       <div className="w-full h-full bg-gradient-to-tr from-slate-900 to-emerald-950 flex flex-col items-center justify-center p-4 text-center">
