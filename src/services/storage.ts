@@ -54,10 +54,10 @@ export const DEFAULT_EXAM_SCHEDULES: ExamScheduleItem[] = [
   },
   {
     id: 'sched-hsg-2027',
-    name: 'Kỳ Thi Học Sinh Giỏi (HSG) Olympic',
-    shortName: 'HSG Quốc Gia',
+    name: 'Kỳ Thi Học Sinh Giỏi (HSG) Tỉnh / Thành Phố',
+    shortName: 'HSG Tỉnh / TP',
     targetDateTime: '2027-01-15T07:30',
-    description: 'Kỳ thi Học Sinh Giỏi & Đội tuyển Olympic thang điểm 20.0',
+    description: 'Kỳ thi Học Sinh Giỏi cấp Tỉnh / Thành Phố thang điểm 20.0',
     colorScheme: 'purple',
     isActive: true,
   },
@@ -88,13 +88,13 @@ export const DEFAULT_ENV_CONFIG: EnvConfig = {
 const INITIAL_EXAMS: Exam[] = [
   {
     id: 'exam-hsg-quocgia-toan-2027',
-    title: 'Kỳ Thi Chọn Học Sinh Giỏi Quốc Gia 2027 - Môn Toán (Thang Điểm 20.0 Chuẩn HSG)',
+    title: 'Kỳ Thi Chọn Học Sinh Giỏi Tỉnh / Thành Phố 2027 - Môn Toán (Thang Điểm 20.0 Chuẩn HSG)',
     category: 'hsg',
     subject: 'Toán Học HSG',
     examType: 'official',
     timeMinutes: 180,
     totalPoints: 20.0,
-    description: 'Đề thi Olympic & Học Sinh Giỏi Quốc Gia chuẩn thang điểm 20.0. Bao gồm các bài toán giải tích sâu, phương trình hàm, hình học cực trị và số học tổ hợp nâng cao.',
+    description: 'Đề thi Học Sinh Giỏi cấp Tỉnh / Thành Phố chuẩn thang điểm 20.0. Bao gồm các bài toán giải tích sâu, phương trình hàm, hình học cực trị và số học tổ hợp nâng cao.',
     createdBy: DEFAULT_ADMIN_META.email,
     createdAt: Date.now() - 3600000 * 2,
     questions: [
@@ -1516,8 +1516,8 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
         title = '🏆 ĐIỂM SỐ XUẤT THẦN - TOP 1% KỲ THI V-ACT 2027!';
         message = `Thật phi thường! Bạn đã đạt ${score} / 1200 điểm V-ACT. Khả năng tư duy logic, phân tích dữ liệu và phản xạ ngôn ngữ của bạn đã đạt đẳng cấp thủ khoa ĐHQG!`;
       } else if (category === 'hsg') {
-        title = '🥇 THỦ KHOA HỌC SINH GIỎI XUẤT CHÚNG (THANG ĐIỂM 20.0)!';
-        message = `Đẳng cấp Olympic quốc gia! Bạn đã đạt ${score.toFixed(2)} / 20.0 điểm HSG. Tư duy trừu tượng sâu sắc, lập luận chặt chẽ và bản lĩnh thi đấu tuyệt vời!`;
+        title = '🥇 THỦ KHOA HỌC SINH GIỎI TỈNH / THÀNH PHỐ XUẤT CHÚNG (THANG ĐIỂM 20.0)!';
+        message = `Đẳng cấp HSG Tỉnh / Thành Phố! Bạn đã đạt ${score.toFixed(2)} / 20.0 điểm HSG. Tư duy trừu tượng sâu sắc, lập luận chặt chẽ và bản lĩnh thi đấu tuyệt vời!`;
       } else if (category === 'practice_quiz') {
         title = '⭐ BÀI ÔN TẬP ĐẠT ĐIỂM XUẤT SẮC TOÀN DIỆN!';
         message = `Rất ấn tượng! Bạn đã hoàn thành xuất sắc bài ôn tập đạt ${score.toFixed(2)} / ${maxScore} điểm. Tiến độ ôn luyện đang bám rất sát mục tiêu!`;
@@ -1537,8 +1537,8 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
         title = '✨ KẾT QUẢ RẤT ẤN TƯỢNG - TIỀM NĂNG BỨT PHÁ TOP ĐẦU 2027!';
         message = `Bạn đã đạt ${score} / 1200 điểm V-ACT - một kết quả rất tốt và đầy tiềm năng! Hãy rà soát lại các câu vận dụng cao ở phần Tư duy logic để bứt phá lên mốc 1000+ nhé!`;
       } else if (category === 'hsg') {
-        title = '🎖️ THÀNH TÍCH CAO KỲ THI CHỌN HỌC SINH GIỎI!';
-        message = `Bạn đạt ${score.toFixed(2)} / 20.0 điểm HSG! Các câu hỏi chuyên sâu Olympic đã được giải quyết rất tự tin. Tiếp tục trau dồi các dạng bài phân loại cao nhất nhé!`;
+        title = '🎖️ THÀNH TÍCH CAO KỲ THI CHỌN HỌC SINH GIỎI TỈNH / THÀNH PHỐ!';
+        message = `Bạn đạt ${score.toFixed(2)} / 20.0 điểm HSG! Các câu hỏi chuyên sâu cấp Tỉnh / TP đã được giải quyết rất tự tin. Tiếp tục trau dồi các dạng bài phân loại cao nhất nhé!`;
       } else if (category === 'practice_quiz') {
         title = '👍 BÀI ÔN TẬP TIẾN BỘ RÕ RỆT!';
         message = `Bạn đã đạt ${score.toFixed(2)} / ${maxScore} điểm trong bài ôn tập này. Xem kỹ phần giải thích chi tiết để nắm chắc các câu vừa làm sót nhé!`;

@@ -19,18 +19,25 @@ import {
   ShieldCheck,
   Eye,
   EyeOff,
+  Sun,
+  Moon,
 } from 'lucide-react';
+import type { ThemeMode } from '../utils/theme';
 
 interface AuthModalProps {
   onAuthSuccess: (user: User, welcomeNotice?: string) => void;
   totalExamsCount: number;
   totalBooksCount: number;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   onAuthSuccess,
   totalExamsCount,
   totalBooksCount,
+  theme,
+  onToggleTheme,
 }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
@@ -180,32 +187,55 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="relative z-10 min-h-screen flex items-center justify-center px-4 py-8 sm:py-12">
+    <div className="relative z-10 min-h-screen flex items-center justify-center px-4 py-12 sm:py-12">
+      {/* Top-right Dark / Light Background Theme Switch (available right from login screen) */}
+      <div className="fixed top-4 right-4 z-40">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-label={theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+          title={theme === 'dark' ? 'Chuyển sang nền Sáng' : 'Chuyển sang nền Tối'}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-amber-300 shadow-lg backdrop-blur-md text-xs font-bold transition cursor-pointer"
+        >
+          {theme === 'dark' ? (
+            <>
+              <Sun className="w-4 h-4 text-amber-400" />
+              <span>Nền Sáng</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-4 h-4 text-indigo-600" />
+              <span>Nền Tối</span>
+            </>
+          )}
+        </button>
+      </div>
+
       <div className="w-full max-w-md space-y-5">
         {/* Royal Portal Brand Header */}
         <div className="text-center space-y-2.5">
-          <div className="inline-flex items-center justify-center p-3 rounded-2xl bg-gradient-to-tr from-amber-500/20 via-amber-400/15 to-transparent border border-amber-500/40 text-amber-400 shadow-lg shadow-amber-500/10">
+          <div className="inline-flex items-center justify-center p-3 rounded-2xl bg-amber-500/15 dark:bg-gradient-to-tr dark:from-amber-500/20 dark:via-amber-400/15 dark:to-transparent border border-amber-500/40 text-amber-600 dark:text-amber-400 shadow-lg shadow-amber-500/10">
             <GraduationCap className="w-8 h-8" />
           </div>
           <div>
             <div className="inline-flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-extrabold bg-gradient-to-r from-amber-200 via-amber-300 to-amber-500 bg-clip-text text-transparent">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:bg-gradient-to-r dark:from-amber-200 dark:via-amber-300 dark:to-amber-500 dark:bg-clip-text dark:text-transparent">
                 Cổng Luyện Thi THPTQG &amp; V-ACT 2027
               </h1>
             </div>
-            <p className="text-xs sm:text-sm text-slate-400 mt-1">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
               Tài khoản cá nhân đồng bộ đám mây — học mọi nơi, giữ trọn 100% đề thi &amp; sách 3D
             </p>
           </div>
         </div>
 
         {/* Auth Card */}
-        <div className="bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5">
+        <div className="bg-white/95 dark:bg-slate-900/90 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5">
           {/* Mode Tabs */}
           <div
             role="tablist"
             aria-label="Chế độ tài khoản"
-            className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-950/90 border border-slate-800"
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800"
           >
             <button
               type="button"
@@ -215,7 +245,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                 mode === 'login'
                   ? 'bg-amber-500 text-slate-950 shadow-md'
-                  : 'text-slate-400 hover:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
               <Lock className="w-4 h-4" />
@@ -229,7 +259,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                 mode === 'register'
                   ? 'bg-amber-500 text-slate-950 shadow-md'
-                  : 'text-slate-400 hover:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
               <UserPlus className="w-4 h-4 shrink-0" />
@@ -273,12 +303,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             type="button"
             onClick={handleGoogleSignIn}
             disabled={googleLoading || loading}
-            className="w-full py-3 px-4 rounded-2xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+            className="w-full py-3 px-4 rounded-2xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 font-bold text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
           >
             {googleLoading ? (
-              <RefreshCw className="w-4 h-4 text-sky-600 animate-spin" />
+              <RefreshCw className="w-4 h-4 text-sky-400 dark:text-sky-600 animate-spin" />
             ) : (
-              <Cloud className="w-4 h-4 text-sky-600" />
+              <Cloud className="w-4 h-4 text-sky-400 dark:text-sky-600" />
             )}
             <span>
               {googleLoading
@@ -289,11 +319,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           {/* Divider */}
           <div className="relative flex items-center justify-center">
-            <div className="w-full border-t border-slate-800" />
-            <span className="px-3 text-[11px] text-slate-500 bg-slate-900 whitespace-nowrap">
+            <div className="w-full border-t border-slate-200 dark:border-slate-800" />
+            <span className="px-3 text-[11px] text-slate-500 bg-white dark:bg-slate-900 whitespace-nowrap">
               hoặc dùng Email &amp; Mật khẩu riêng
             </span>
-            <div className="w-full border-t border-slate-800" />
+            <div className="w-full border-t border-slate-200 dark:border-slate-800" />
           </div>
 
           {/* Email / Password Form */}
@@ -303,12 +333,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <div>
                   <label
                     htmlFor="auth-fullname"
-                    className="block text-xs font-semibold text-slate-300 mb-1.5"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
                     Họ và tên thí sinh
                   </label>
                   <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <UserIcon className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       id="auth-fullname"
                       type="text"
@@ -316,7 +346,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Ví dụ: Nguyễn Minh Anh"
                       autoComplete="name"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 text-sm focus:outline-none focus:border-amber-400 transition"
+                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-amber-500 dark:focus:border-amber-400 transition"
                     />
                   </div>
                 </div>
@@ -324,12 +354,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <div>
                   <label
                     htmlFor="auth-school"
-                    className="block text-xs font-semibold text-slate-300 mb-1.5"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
                     Trường THPT / Lớp
                   </label>
                   <div className="relative">
-                    <School className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <School className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       id="auth-school"
                       type="text"
@@ -337,7 +367,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       onChange={(e) => setSchool(e.target.value)}
                       placeholder="Ví dụ: THPT Chuyên Lê Hồng Phong - 12A1"
                       autoComplete="organization"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 text-sm focus:outline-none focus:border-amber-400 transition"
+                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-amber-500 dark:focus:border-amber-400 transition"
                     />
                   </div>
                 </div>
@@ -347,12 +377,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div>
               <label
                 htmlFor="auth-email"
-                className="block text-xs font-semibold text-slate-300 mb-1.5"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Địa chỉ Email
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="auth-email"
                   type="email"
@@ -360,7 +390,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="tenban@gmail.com"
                   autoComplete="email"
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 text-sm focus:outline-none focus:border-amber-400 transition"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-amber-500 dark:focus:border-amber-400 transition"
                 />
               </div>
             </div>
@@ -369,7 +399,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="flex items-center justify-between mb-1.5">
                 <label
                   htmlFor="auth-password"
-                  className="block text-xs font-semibold text-slate-300"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
                   Mật khẩu
                 </label>
@@ -378,14 +408,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="button"
                     onClick={handleForgotPassword}
                     disabled={resetLoading}
-                    className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer disabled:opacity-50"
+                    className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:text-amber-500 dark:hover:text-amber-300 cursor-pointer disabled:opacity-50"
                   >
                     {resetLoading ? 'Đang gửi email...' : 'Quên mật khẩu?'}
                   </button>
                 )}
               </div>
               <div className="relative">
-                <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <KeyRound className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="auth-password"
                   type={showPassword ? 'text' : 'password'}
@@ -393,13 +423,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Tối thiểu 6 ký tự"
                   autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 text-sm focus:outline-none focus:border-amber-400 transition"
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-amber-500 dark:focus:border-amber-400 transition"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 cursor-pointer"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -410,12 +440,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div>
                 <label
                   htmlFor="auth-confirm-password"
-                  className="block text-xs font-semibold text-slate-300 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                 >
                   Nhập lại mật khẩu
                 </label>
                 <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <KeyRound className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     id="auth-confirm-password"
                     type={showPassword ? 'text' : 'password'}
@@ -423,7 +453,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Nhập lại mật khẩu để xác nhận"
                     autoComplete="new-password"
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 text-sm focus:outline-none focus:border-amber-400 transition"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-amber-500 dark:focus:border-amber-400 transition"
                   />
                 </div>
               </div>
@@ -452,18 +482,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </form>
 
           {/* Cloud Shared Catalog Assurance Footer */}
-          <div className="pt-3 border-t border-slate-800/80 space-y-2 text-[11px] text-slate-400 leading-relaxed">
-            <div className="flex items-center justify-between text-slate-300">
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-slate-800 dark:text-slate-300">
               <span className="flex items-center gap-1.5 font-semibold">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                Kho học liệu đám mây đang sẵn sàng:
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Kho học liệu đám mây:
               </span>
-              <span className="font-mono text-amber-300 font-bold">
+              <span className="tabular-nums whitespace-nowrap shrink-0 text-amber-600 dark:text-amber-300 font-bold">
                 {totalExamsCount} đề • {totalBooksCount} sách 3D
               </span>
             </div>
             <p>
-              Mỗi thí sinh đăng ký/đăng nhập bằng Email cá nhân hoặc Google sẽ lưu riêng lịch sử làm bài trên mọi thiết bị và luôn thấy đầy đủ 100% đề thi &amp; sách 3D do Quản Trị Viên (<span className="text-amber-300 font-medium">{PRIMARY_ADMIN_EMAIL}</span>) tải lên.
+              Mỗi thí sinh đăng ký/đăng nhập bằng Email cá nhân hoặc Google sẽ lưu riêng lịch sử làm bài trên mọi thiết bị và luôn thấy đầy đủ 100% đề thi &amp; sách 3D do Quản Trị Viên (<span className="text-amber-600 dark:text-amber-300 font-medium">{PRIMARY_ADMIN_EMAIL}</span>) tải lên.
             </p>
           </div>
         </div>

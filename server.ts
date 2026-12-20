@@ -20,6 +20,17 @@ import {
   splitLongExamIntoChunks,
   stripSlotMarkers,
 } from './src/utils/examContentUtils.ts';
+import { attachImagesByTokenDeterministically } from './src/utils/examImageTokens.ts';
+import {
+  getSelfImproveStatus,
+  ingestDocumentOrTextToRag,
+  recordAttemptTelemetry,
+  recordTutorFeedback,
+  retrieveKnowledgeContext,
+  runDailySelfImprovementPipeline,
+  startDaily2AmAiScheduler,
+  syncCatalogSnapshot,
+} from './src/services/aiKnowledgeRag.ts';
 
 dotenv.config();
 
@@ -125,7 +136,8 @@ function cleanLatexArtifacts(text: string): string {
 function runGuardrailsAndEvaluations(
   parsedData: any,
   category: string,
-  extractedImages: string[],
+  tokenToDataUrl: Record<string, string>,
+  slotTextBySlotIndex?: Record<number, string>,
   targetTotalPoints?: number
 ) {
   let answerLeaksScrubbed = 0;
@@ -304,12 +316,14 @@ function runGuardrailsAndEvaluations(
     if (typeof q.explanation !== 'string') {
       q.explanation = '';
     }
-
-    // Link extracted images from DOCX
-    if (extractedImages[idx] && !q.imageUrl && !q.illustrationSvg) {
-      q.imageUrl = extractedImages[idx];
-    }
   });
+
+  // Guardrail 5b: Deterministic DOCX inline image token resolution (replaces blind index shifting)
+  const imageAttachment = attachImagesByTokenDeterministically(
+    parsedData.questions,
+    tokenToDataUrl,
+    slotTextBySlotIndex
+  );
 
   // Guardrail 6: Reading Comprehension & Multi-Question Stimulus Normalization & Strict Range Propagation
   parsedData.questions = normalizeAndPropagatePassages(parsedData.questions).map((q: any) => {
@@ -430,6 +444,8 @@ function runGuardrailsAndEvaluations(
     svgTagsExtracted,
     trueFalseNormalized,
     mathUnicodeNormalized,
+    attachedQuestionImages: imageAttachment.attachedQuestionImages,
+    attachedPassageImages: imageAttachment.attachedPassageImages,
     totalQuestions: parsedData.questions.length,
     totalSections: parsedData.sections.length,
   };
@@ -910,6 +926,7 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
       aiTier,
       aiProvider,
       fastTextMode,
+      visualPages,
     } = req.body;
 
     const resolvedTier: AiTierKey =
@@ -932,7 +949,11 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
     const resolvedTotalPoints = targetTotalPoints || (isVact ? 1200 : (isHsg ? 20.0 : 10.0));
     let processedText = rawContent || '';
     const parts: any[] = [];
-    const extractedImages: string[] = [];
+    const tokenToDataUrl: Record<string, string> = {};
+    let imgTokenCounter = 0;
+    const uploadedVisualPages: Array<{ pageNumber: number; dataUrl: string }> = Array.isArray(visualPages)
+      ? visualPages.filter((vp: any) => vp && typeof vp.pageNumber === 'number' && typeof vp.dataUrl === 'string' && vp.dataUrl.startsWith('data:image/')).slice(0, 12)
+      : [];
 
     // Process file uploads (PDF, DOCX, LaTeX, Images, Text) - Single-pass optimized for speed
     if (fileBase64) {
@@ -941,22 +962,27 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
       const buffer = Buffer.from(cleanBase64, 'base64');
 
       if (lowerName.endsWith('.docx') || lowerName.endsWith('.doc') || mimeType?.includes('word')) {
-        // Single-pass DOCX extraction (text + embedded diagrams together, 2x faster than double-parse)
+        // Single-pass DOCX extraction with deterministic inline [[IMG_TOKEN_k]] placeholders
         try {
           const htmlResult = await mammoth.convertToHtml(
             { buffer },
             {
               convertImage: mammoth.images.imgElement((image: any) => {
-                if (extractedImages.length >= 12) return { src: '' };
+                if (imgTokenCounter >= 40) return { src: '' };
+                const token = `[[IMG_TOKEN_${++imgTokenCounter}]]`;
                 return image.read('base64').then((imgBuf: string) => {
                   const dataUrl = `data:${image.contentType};base64,${imgBuf}`;
-                  extractedImages.push(dataUrl);
-                  return { src: '' };
+                  tokenToDataUrl[token] = dataUrl;
+                  return { src: token };
                 });
               }),
             }
           );
-          const withMarkdownTables = convertHtmlTablesToMarkdown(htmlResult.value || '');
+          const htmlWithInlineTokens = (htmlResult.value || '').replace(
+            /<img[^>]*src="(\[\[IMG_TOKEN_\d+\]\])"[^>]*>/gi,
+            '\n$1\n'
+          );
+          const withMarkdownTables = convertHtmlTablesToMarkdown(htmlWithInlineTokens);
           const docxText = withMarkdownTables
             .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
             .replace(/<br\s*\/?>/gi, '\n')
@@ -1033,12 +1059,19 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
         lowerName.endsWith('.webp') ||
         mimeType?.startsWith('image/')
       ) {
+        const imgMime = mimeType || 'image/jpeg';
         parts.push({
           inlineData: {
-            mimeType: mimeType || 'image/jpeg',
+            mimeType: imgMime,
             data: cleanBase64,
           },
         });
+        if (uploadedVisualPages.length === 0) {
+          uploadedVisualPages.push({
+            pageNumber: 1,
+            dataUrl: `data:${imgMime};base64,${cleanBase64}`,
+          });
+        }
       } else {
         const textDecoded = buffer.toString('utf-8');
         processedText = (textDecoded + '\n\n' + processedText).trim();
@@ -1050,8 +1083,8 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
       return;
     }
 
-    // AI SYSTEM STEP 1: Semantic Caching & Content Fingerprinting (includes tier + provider)
-    const cacheKeyRaw = `${processedText}_${fileName || ''}_${subject || ''}_${category || ''}_${examType || ''}_${timeLimit || ''}_${resolvedTier}_${resolvedProvider}`;
+    // AI SYSTEM STEP 1: Semantic Caching & Content Fingerprinting (includes tier + provider + image tokens + visual pages)
+    const cacheKeyRaw = `${processedText}_${fileName || ''}_${subject || ''}_${category || ''}_${examType || ''}_${timeLimit || ''}_${resolvedTier}_${resolvedProvider}_${Object.keys(tokenToDataUrl).length}_${uploadedVisualPages.length}`;
     const cacheKey = crypto.createHash('sha256').update(cacheKeyRaw).digest('hex');
 
     const cachedEntry = semanticCache.get(cacheKey);
@@ -1060,6 +1093,7 @@ app.post('/api/gemini/parse-exam', async (req, res) => {
       res.json({
         success: true,
         exam: cachedEntry.exam,
+        figureRegions: cachedEntry.telemetry?.figureRegions || [],
         aiTelemetry: {
           ...cachedEntry.telemetry,
           cacheHit: true,
@@ -1107,8 +1141,13 @@ Bạn là Giám đốc Khảo thí & Thẩm định Đề thi Trí tuệ Nhân t
      * Lưu lời giải ngắn gọn, chính xác (2-4 dòng cốt lõi) vào "explanation".
    - Nếu trong file CHƯA CÓ ĐÁP ÁN: Tự giải chính xác 100% và lưu vào các trường đáp án & "explanation".
 
-4. HÌNH VẼ & BẢNG BIẾN THIÊN (TỐI ƯU TỐC ĐỘ):
-   - CHỈ tạo "illustrationSvg" (nền trắng #ffffff, nét đen #000000, dùng ký tự Unicode −∞/+∞) khi đề bài CÓ BẢNG BIẾN THIÊN tường minh hoặc mã hình TikZ/\\immini trong file gốc. Với câu hỏi bình thường, ĐỂ TRỐNG "illustrationSvg".
+4. HÌNH VẼ, ĐỒ THỊ, BẢNG BIẾN THIÊN & MÃ ẢNH GỐC [[IMG_TOKEN_k]] (CỰC KỲ QUAN TRỌNG):
+   - Nếu trong văn bản có mã dạng \`[[IMG_TOKEN_1]]\`, \`[[IMG_TOKEN_2]]\`...:
+     * Đây là hình ảnh thật được nhúng ngay trong file gốc!
+     * Nếu ảnh thuộc về riêng 1 câu hỏi -> GẮN ĐÚNG trường \`"imageToken": "[[IMG_TOKEN_k]]"\` vào câu đó.
+     * Nếu ảnh thuộc về đoạn văn/dữ kiện dùng chung -> GẮN ĐÚNG trường \`"passageImageToken": "[[IMG_TOKEN_k]]"\` vào các câu dùng chung đó.
+     * KHÔNG chèn chuỗi \`[[IMG_TOKEN_k]]\` vào chữ hiển thị của \`prompt\` nếu đã gán trường token.
+   - CHỈ tạo "illustrationSvg" (nền trắng #ffffff, nét đen #000000, dùng ký tự Unicode −∞/+∞) khi đề bài CÓ BẢNG BIẾN THIÊN tường minh hoặc mã hình TikZ/\\immini mà KHÔNG có \`[[IMG_TOKEN_k]]\`. Với câu hỏi bình thường, ĐỂ TRỐNG "illustrationSvg".
    - Tuyệt đối KHÔNG để mã SVG trong "prompt" hay "options".
 
 5. TOÁN HỌC & CÔNG THỨC LATEX (CHUẨN 100%, ZERO LỖI JSON):
@@ -1397,8 +1436,97 @@ HÃY TRÍCH XUẤT CHÍNH XÁC 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU
       );
     }
 
+    // Build deterministic map of raw source text per slotIndex so inline [[IMG_TOKEN_k]] maps to exact questions
+    const slotTextBySlotIndex: Record<number, string> = {};
+    for (const slot of sourceCatalog.slots) {
+      slotTextBySlotIndex[slot.slotIndex] = `${slot.stimulusBlock || ''}\n${slot.rawText || ''}`;
+    }
+
+    // Visual Figure Bounding-Box Locator Pass (for PDF pages with graphics/images or uploaded exam image)
+    let figureRegions: Array<{
+      questionNumber: number;
+      pageNumber: number;
+      target: 'question' | 'passage';
+      bbox: [number, number, number, number];
+    }> = [];
+
+    if (
+      uploadedVisualPages.length > 0 &&
+      process.env.GEMINI_API_KEY &&
+      process.env.GEMINI_API_KEY.trim().length > 0
+    ) {
+      try {
+        const locatorParts: any[] = [];
+        for (const vp of uploadedVisualPages.slice(0, 8)) {
+          const m = vp.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+          if (m) {
+            locatorParts.push({ text: `--- TRANG ${vp.pageNumber} ---` });
+            locatorParts.push({ inlineData: { mimeType: m[1], data: m[2] } });
+          }
+        }
+        const totalQ = Array.isArray(parsedData?.questions) ? parsedData.questions.length : 0;
+        const qListHint = Array.isArray(parsedData?.questions)
+          ? parsedData.questions
+              .slice(0, 60)
+              .map((q: any, idx: number) => `Câu ${idx + 1}: ${String(q.prompt || '').replace(/\s+/g, ' ').slice(0, 85)}`)
+              .join('\n')
+          : '';
+        locatorParts.push({
+          text: `Hãy xác định CHÍNH XÁC tọa độ khung bao [ymin, xmin, ymax, xmax] (chuẩn hóa thang 0..1000) của MỌI HÌNH VẼ, ĐỒ THỊ, BẢNG BIẾN THIÊN, SƠ ĐỒ, MẠCH ĐIỆN, HÌNH HỌC, BẢN ĐỒ, BIỂU ĐỒ xuất hiện thực tế trong các trang đề thi trên.
+KHÔNG chọn đoạn văn thuần chữ, KHÔNG chọn tiêu đề đề thi, KHÔNG chọn logo nhỏ hay số trang.
+Đối chiếu từng hình với số thứ tự câu hỏi (1..${totalQ}) tương ứng bên dưới:
+${qListHint}
+
+Trả về DUY NHẤT JSON:
+{
+  "figureRegions": [
+    { "questionNumber": 3, "pageNumber": 1, "target": "question", "bbox": [310, 520, 560, 910] }
+  ]
+}`,
+        });
+
+        const ai = getGeminiClient();
+        const locResp = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts: locatorParts },
+          config: { responseMimeType: 'application/json' },
+        });
+        const locParsed: any = safeParseAiJson(locResp.text || '{}');
+        if (Array.isArray(locParsed?.figureRegions)) {
+          figureRegions = locParsed.figureRegions
+            .filter((fr: any) =>
+              fr &&
+              Number.isFinite(Number(fr.questionNumber)) &&
+              Number.isFinite(Number(fr.pageNumber)) &&
+              Array.isArray(fr.bbox) &&
+              fr.bbox.length === 4
+            )
+            .map((fr: any) => ({
+              questionNumber: Math.max(1, Math.round(Number(fr.questionNumber))),
+              pageNumber: Math.max(1, Math.round(Number(fr.pageNumber))),
+              target: fr.target === 'passage' ? 'passage' : 'question',
+              bbox: [
+                Math.max(0, Math.min(990, Number(fr.bbox[0]))),
+                Math.max(0, Math.min(990, Number(fr.bbox[1]))),
+                Math.max(10, Math.min(1000, Number(fr.bbox[2]))),
+                Math.max(10, Math.min(1000, Number(fr.bbox[3]))),
+              ] as [number, number, number, number],
+            }))
+            .filter((fr: any) => fr.bbox[2] - fr.bbox[0] > 25 && fr.bbox[3] - fr.bbox[1] > 25);
+        }
+      } catch (locErr: any) {
+        console.warn('[Visual Figure Locator] Notice:', locErr?.message || locErr);
+      }
+    }
+
     // AI SYSTEM STEP 3: Deterministic Guardrails & Evaluation Engine (Pass 3)
-    const guardrailReport = runGuardrailsAndEvaluations(parsedData, resolvedCategory, extractedImages, resolvedTotalPoints);
+    const guardrailReport = runGuardrailsAndEvaluations(
+      parsedData,
+      resolvedCategory,
+      tokenToDataUrl,
+      slotTextBySlotIndex,
+      resolvedTotalPoints
+    );
     const latencyMs = Date.now() - startTimeMs;
 
     const telemetry = {
@@ -1412,6 +1540,7 @@ HÃY TRÍCH XUẤT CHÍNH XÁC 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU
       chunksProcessed,
       evaluationScore: guardrailReport.evaluationScore,
       guardrailStatus: guardrailReport.status,
+      figureRegions,
       metrics: {
         questionsProcessed: guardrailReport.totalQuestions,
         sectionsIdentified: guardrailReport.totalSections,
@@ -1419,6 +1548,9 @@ HÃY TRÍCH XUẤT CHÍNH XÁC 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU
         svgTagsExtracted: guardrailReport.svgTagsExtracted,
         trueFalseNormalized: guardrailReport.trueFalseNormalized,
         mathUnicodeNormalized: guardrailReport.mathUnicodeNormalized,
+        attachedQuestionImages: guardrailReport.attachedQuestionImages,
+        attachedPassageImages: guardrailReport.attachedPassageImages,
+        visualFiguresLocated: figureRegions.length,
         missingRecoveredCount,
         duplicatesRemovedCount,
         extrasRemovedCount,
@@ -1441,8 +1573,8 @@ HÃY TRÍCH XUẤT CHÍNH XÁC 100% TẤT CẢ CÁC CÂU HỎI TRONG TÀI LIỆU
       timestamp: Date.now(),
     });
 
-    console.log(`[AI System Execution Loop Complete] "${parsedData.title}" | ${response.tierLabel} | ${parsedData.questions.length}/${sourceQuestionCount || parsedData.questions.length} questions (recovered=${missingRecoveredCount}, dupes=${duplicatesRemovedCount}, extras=${extrasRemovedCount}) | ${latencyMs}ms | Guardrails: ${guardrailReport.status}`);
-    res.json({ success: true, exam: parsedData, aiTelemetry: telemetry });
+    console.log(`[AI System Execution Loop Complete] "${parsedData.title}" | ${response.tierLabel} | ${parsedData.questions.length}/${sourceQuestionCount || parsedData.questions.length} questions (imgs=${guardrailReport.attachedQuestionImages + guardrailReport.attachedPassageImages}, pdfFigs=${figureRegions.length}, recovered=${missingRecoveredCount}) | ${latencyMs}ms | Guardrails: ${guardrailReport.status}`);
+    res.json({ success: true, exam: parsedData, figureRegions, aiTelemetry: telemetry });
   } catch (error: any) {
     console.error('Error parsing exam with AI:', error);
     const msg = error?.message || '';
@@ -1576,97 +1708,168 @@ app.post('/api/admin/test-ai', async (req, res) => {
   }
 });
 
-// Endpoint: AI Grade handwritten essay via Image upload
+// Endpoint: AI Grade essay via typed text and/or handwritten image upload (Dual rubric: File Key vs Bộ GD&ĐT & SGK mới)
 app.post('/api/gemini/grade-essay', async (req, res) => {
   try {
-    const { imageBase64, mimeType, questionPrompt, rubric, maxPoints } = req.body;
+    const {
+      imageBase64,
+      mimeType,
+      typedAnswer,
+      questionPrompt,
+      section,
+      subject,
+      examTitle,
+      sampleSolution,
+      explanation,
+      rubric,
+      maxPoints,
+      questionId,
+    } = req.body;
 
-    if (!imageBase64) {
-      res.status(400).json({ error: 'Vui lòng cung cấp hình ảnh bài làm tự luận.' });
+    const hasImage = Boolean(imageBase64 && String(imageBase64).trim().length > 0);
+    const cleanTyped = typeof typedAnswer === 'string' ? typedAnswer.trim() : '';
+    const hasTyped = cleanTyped.length > 0;
+
+    if (!hasImage && !hasTyped) {
+      res.status(400).json({ error: 'Vui lòng nhập bài làm tự luận hoặc tải ảnh bài làm viết tay.' });
       return;
     }
 
-    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
-    const actualMimeType = mimeType || 'image/jpeg';
+    const resolvedMax = typeof maxPoints === 'number' && maxPoints > 0 ? maxPoints : 2.0;
+    const hasSourceRubric = Array.isArray(rubric) && rubric.length > 0;
+    const hasSourceKey = Boolean(
+      (sampleSolution && String(sampleSolution).trim().length > 10) ||
+      (explanation && String(explanation).trim().length > 15)
+    );
+    const gradingStandard: 'file_key' | 'bo_gddt_sgk' = hasSourceKey || hasSourceRubric ? 'file_key' : 'bo_gddt_sgk';
+    const isReadingSection = /đọc\s*hiểu/i.test(`${section || ''} ${questionPrompt || ''}`);
+    const isLiterature = /văn|ngữ văn/i.test(subject || '');
+
+    const rag = await retrieveKnowledgeContext(
+      {
+        queryText: `${subject || ''} ${questionPrompt || ''} ${cleanTyped.slice(0, 300)}`,
+        subject: subject || 'Tổng hợp',
+        questionId,
+        topK: 3,
+      },
+      getGeminiClient
+    ).catch(() => ({ formattedContext: '', matches: [] }));
+
+    const standardInstruction =
+      gradingStandard === 'file_key'
+        ? `ƯU TIÊN CHẤM THEO ĐÁP ÁN / BAREM GỐC CỦA ĐỀ THI ĐÃ TẢI LÊN (hoặc lời giải AI đi kèm). Đối chiếu mức độ tương đồng về ý, luận điểm, lập luận, bước biến đổi và kết luận của thí sinh với đáp án gốc & barem.`
+        : `Đề gốc không kèm đáp án sẵn -> BẮT BUỘC CHẤM CHÍNH XÁC THEO NỘI DUNG SGK CHƯƠNG TRÌNH GDPT MỚI (2018) VÀ PAREM CHẤM ĐIỂM CHUẨN CỦA BỘ GIÁO DỤC & ĐÀO TẠO đối với môn ${subject || 'học này'}.`;
+
+    const litGuidance = isLiterature
+      ? isReadingSection
+        ? 'Đây là phần ĐỌC HIỂU NGỮ VĂN: Chấm theo parem cấu trúc từng ý ngắn gọn, chính xác từ khóa và yêu cầu đề bài.'
+        : 'Đây là phần LÀM VĂN (NGHỊ LUẬN): Chấm đầy đủ các tiêu chí của Bộ GD&ĐT (a. Đảm bảo cấu trúc bài văn/đoạn văn; b. Xác định đúng vấn đề nghị luận; c. Triển khai luận điểm, lí lẽ, dẫn chứng thuyết phục; d. Chính tả, ngữ pháp; e. Sáng tạo, diễn đạt giàu cảm xúc).'
+      : '';
 
     const systemInstruction = `
-Bạn là giám khảo chấm thi tốt nghiệp THPT Quốc Gia 2027 và ĐGNL V-ACT chuẩn Bộ GD&ĐT & ĐHQG.
-Thí sinh đã làm bài tự luận ra giấy và chụp ảnh tải lên hệ thống.
-Nhiệm vụ của bạn:
-1. Đọc và nhận dạng chữ viết tay / chữ in / công thức toán học từ ảnh một cách chính xác tuyệt đối (OCR thông minh).
-2. Đối chiếu toàn diện bài giải của thí sinh với Barem chấm thi (Rubric) và yêu cầu của đề bài.
-3. Chấm điểm công bằng, chính xác theo thang điểm tối đa ${maxPoints || 2.0} điểm.
-4. Nhận xét chi tiết, khen ngợi điểm tốt và chỉ rõ từng lỗi sai, cách khắc phục.
+Bạn là giám khảo chấm thi tốt nghiệp THPT Quốc Gia 2027, HSG Tỉnh/TP và ĐGNL V-ACT chuẩn Bộ GD&ĐT & ĐHQG.
+${standardInstruction}
+${litGuidance}
 
-Trả về định dạng JSON thuần túy:
+Nhiệm vụ của bạn:
+1. Nếu có ảnh chụp bài viết tay -> Đọc OCR chính xác tuyệt đối chữ viết tay / công thức toán học. Nếu có bài gõ chữ -> Đọc toàn bộ văn bản thí sinh nhập. (Nếu có cả hai -> Kết hợp cả hai).
+2. Chấm điểm công bằng, chuẩn xác, khách quan theo thang điểm tối đa ${resolvedMax} điểm.
+3. Trả về nhận xét chi tiết theo từng ý/tiêu chí barem, chỉ rõ ưu điểm và chỗ còn thiếu sót / lỗi diễn đạt / lỗi chính tả để thí sinh tiến bộ.
+
+Trả về DUY NHẤT JSON hợp lệ:
 {
-  "transcribedText": "Đoạn văn hoặc các bước giải toán nhận dạng được từ bài làm viết tay của thí sinh",
+  "transcribedText": "Nội dung bài làm nhận dạng được (hoặc bài gõ chữ đã chuẩn hóa)",
+  "gradingStandard": "${gradingStandard}",
   "scoreAwarded": 1.75,
-  "maxPoints": ${maxPoints || 2.0},
-  "feedbackSummary": "Nhận xét tổng quát kết quả bài làm",
+  "maxPoints": ${resolvedMax},
+  "feedbackSummary": "Nhận xét tổng quát kết quả bài làm và mức độ bám sát đáp án/parem",
   "stepScores": [
     {
       "step": "Tên bước hoặc tiêu chí trong barem",
       "pointsAwarded": 0.5,
       "maxPoints": 0.5,
-      "comment": "Đạt điểm trọn vẹn bước này"
+      "comment": "Nhận xét cụ thể cho tiêu chí này"
     }
   ],
-  "strengths": ["Lập luận rõ ràng", "Chữ viết mạch lạc"],
-  "improvements": ["Cần bổ sung điều kiện mẫu số khác 0"]
+  "strengths": ["Điểm mạnh nổi bật"],
+  "improvements": ["Lỗi cần khắc phục / ý còn thiếu"]
 }
 `;
 
-    const imagePart = {
-      inlineData: {
-        mimeType: actualMimeType,
-        data: cleanBase64,
-      },
-    };
+    const parts: any[] = [];
+    if (hasImage) {
+      const cleanBase64 = String(imageBase64).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      parts.push({
+        inlineData: {
+          mimeType: mimeType || 'image/jpeg',
+          data: cleanBase64,
+        },
+      });
+    }
 
-    const textPart = {
-      text: `Đề bài câu hỏi:
+    parts.push({
+      text: `Môn học: ${subject || 'Tổng hợp'}
+Đề thi: ${examTitle || 'Bài thi tự luận'}
+Phần: ${section || 'Tự luận'}
+Đề bài câu hỏi:
 ${questionPrompt}
 
-Barem chấm điểm (Rubric):
-${JSON.stringify(rubric, null, 2)}
+${hasTyped ? `BÀI LÀM GÕ CHỮ CỦA THÍ SINH:\n${cleanTyped}\n` : ''}
+${hasImage ? '(Có đính kèm ảnh chụp bài làm viết tay của thí sinh)\n' : ''}
+${sampleSolution ? `ĐÁP ÁN / BÀI GIẢI MẪU GỐC:\n${sampleSolution}\n` : ''}
+${explanation ? `LỜI GIẢI THAM KHẢO:\n${explanation}\n` : ''}
+${hasSourceRubric ? `BAREM CHẤM ĐIỂM (RUBRIC):\n${JSON.stringify(rubric, null, 2)}\n` : 'Không có barem chi tiết kèm theo — hãy tự phân bổ barem chuẩn Bộ GD&ĐT & SGK mới.\n'}
+Điểm tối đa của câu: ${resolvedMax} điểm.${rag.formattedContext}
 
-Điểm tối đa của câu: ${maxPoints || 2.0} điểm.
-Hãy chấm bài làm trong hình ảnh đính kèm và trả về JSON theo hướng dẫn.`
-    };
+Hãy chấm bài làm trên và trả về JSON đúng cấu trúc.`,
+    });
 
     const response = await generateExamContent({
-      contents: { parts: [imagePart, textPart] },
+      contents: { parts },
       systemInstruction,
       responseMimeType: 'application/json',
     });
 
     const text = response.text || '{}';
     const result: any = safeParseAiJson(text);
+    result.gradingStandard = result.gradingStandard || gradingStandard;
+    result.maxPoints = typeof result.maxPoints === 'number' ? result.maxPoints : resolvedMax;
 
-    res.json({ success: true, evaluation: result });
+    res.json({ success: true, evaluation: result, ragSources: rag.matches });
   } catch (error: any) {
     console.error('Error grading essay with Gemini:', error);
     res.status(500).json({
-      error: 'Không thể nhận diện và chấm bài viết tay lúc này. Vui lòng thử lại.',
+      error: 'Không thể nhận diện và chấm bài tự luận lúc này. Vui lòng thử lại.',
       details: error?.message,
     });
   }
 });
 
-// Endpoint: AI instant tutor explanation with detailed steps & Casio shortcuts
+// Endpoint: AI instant tutor explanation with RAG + Golden Context, detailed steps & Casio shortcuts
 app.post('/api/gemini/explain-question', async (req, res) => {
   try {
-    const { question, studentAnswer, subject } = req.body;
+    const { question, studentAnswer, subject, questionId } = req.body;
+    const qPrompt = typeof question === 'object' ? (question?.prompt || JSON.stringify(question)) : String(question || '');
+
+    const rag = await retrieveKnowledgeContext(
+      {
+        queryText: `${subject || ''} ${qPrompt}`,
+        subject: subject || 'Tổng hợp',
+        questionId: questionId || question?.id,
+        topK: 4,
+      },
+      getGeminiClient
+    ).catch(() => ({ formattedContext: '', matches: [] }));
 
     const response = await generateExamContent({
       contents: `
 Hãy giải thích phương pháp giải câu hỏi sau cho học sinh ôn thi THPTQG & V-ACT 2027 môn ${subject || 'Toán'}:
 Câu hỏi: ${JSON.stringify(question)}
 Học sinh đã chọn/trả lời: ${JSON.stringify(studentAnswer)}
+${rag.formattedContext}
 
 Yêu cầu:
-1. Giải thích chi tiết, dễ hiểu, từng bước từ phương pháp tư duy tới kết quả.
+1. Giải thích chi tiết, dễ hiểu, từng bước từ phương pháp tư duy tới kết quả (ưu tiên kế thừa bản mẫu Golden Context nếu có).
 2. Công thức toán học sử dụng ký hiệu LaTeX KaTeX $...$.
 3. Nêu mẹo ghi nhớ hoặc phương pháp bấm máy tính Casio fx-580VN X / fx-880BTG nếu áp dụng được.
 4. Phân tích các bẫy đề thi thí sinh 2027 hay mắc phải.
@@ -1675,14 +1878,14 @@ Yêu cầu:
       responseMimeType: 'text/plain',
     });
 
-    res.json({ success: true, explanation: response.text });
+    res.json({ success: true, explanation: response.text, ragSources: rag.matches });
   } catch (error: any) {
     console.error('Error explaining question:', error);
     res.status(500).json({ error: 'Không thể tạo lời giải lúc này.' });
   }
 });
 
-// Endpoint: Multimodal Vision Tutor (Nhận diện chữ viết tay nháp, sơ đồ tư duy, đồ thị, bài giải tự luận VDC)
+// Endpoint: Multimodal Vision Tutor + RAG
 app.post('/api/gemini/vision-tutor', async (req, res) => {
   try {
     const { imageBase64, mimeType, userQuery, subject, taskType } = req.body;
@@ -1693,6 +1896,15 @@ app.post('/api/gemini/vision-tutor', async (req, res) => {
 
     const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, '');
 
+    const rag = await retrieveKnowledgeContext(
+      {
+        queryText: `${subject || ''} ${userQuery || ''} ${taskType || ''}`,
+        subject: subject || 'Tổng hợp',
+        topK: 3,
+      },
+      getGeminiClient
+    ).catch(() => ({ formattedContext: '', matches: [] }));
+
     const systemInstruction = `
 Bạn là Gia Sư AI Đa Phương Thức (Vision Tutor) & Chuyên Gia Khảo Thí THPTQG & V-ACT 2027 hàng đầu Việt Nam.
 Bạn có khả năng thị giác máy tính sắc bén: đọc chữ viết tay nháp, sơ đồ tư duy, hình học không gian, đồ thị hàm số và bài giải tự luận học sinh gửi lên.
@@ -1701,16 +1913,13 @@ QUY TẮC PHÂN TÍCH & TRÌNH BÀY (BẮT BUỘC):
 1. VẠCH TRẦN CÁC "BẪY TINH VI" (Tricky Traps):
    - Chỉ ra ngay các điểm học sinh thường nhầm lẫn, ngộ nhận hoặc bẫy phổ biến trong đề thi 2027.
 2. CẤU TRÚC GIẢI ĐÁP CHUẨN KHUNG ĐIỂM BỘ GD&ĐT (4 BƯỚC MẠCH LẠC):
-   - **Bước 1: Phân tích & Đặt điều kiện** (Tập xác định, điều kiện hình học, ẩn số, giả thiết cốt lõi).
-   - **Bước 2: Thiết lập biểu thức / Mô hình toán học** (Lập hàm số, phương trình, hệ thức vectơ, mô hình hóa).
-   - **Bước 3: Biến đổi logic & Giải toán** (Trình bày tường minh từng dòng, mẹo rút gọn bước giải, công thức tính nhanh, Casio fx-580VN X / fx-880BTG).
-   - **Bước 4: Kiểm tra kết quả & Đánh giá** (Thử lại điều kiện, đối chiếu nghiệm ngoại lai, kết luận chuẩn).
+   - **Bước 1: Phân tích & Đặt điều kiện**
+   - **Bước 2: Thiết lập biểu thức / Mô hình toán học**
+   - **Bước 3: Biến đổi logic & Giải toán** (Casio fx-580VN X / fx-880BTG nếu phù hợp)
+   - **Bước 4: Kiểm tra kết quả & Đánh giá**
 3. ĐỐI VỚI BÀI VĂN HỌC / TỰ LUẬN XÃ HỘI:
-   - Phân tích luận điểm, chỉ ra cách mở rộng chiều sâu lý luận, gợi ý nâng cấp câu từ sắc sảo và hành văn giàu hình tượng.
-4. ĐỊNH DẠNG:
-   - Toàn bộ công thức toán, lý, hóa dùng ký hiệu LaTeX KaTeX $...$.
-   - Trình bày Markdown chuyên nghiệp với bullet points, in đậm từ khóa đắt giá.
-   - Giọng điệu: Khích lệ, truyền cảm hứng, chuẩn xác và tâm lý.
+   - Phân tích luận điểm, gợi ý mở rộng chiều sâu lý luận và câu từ sắc sảo.
+4. ĐỊNH DẠNG: Dùng LaTeX KaTeX $...$ và Markdown rõ ràng.
 `;
 
     const parts: any[] = [
@@ -1723,7 +1932,7 @@ QUY TẮC PHÂN TÍCH & TRÌNH BÀY (BẮT BUỘC):
       {
         text: `Học sinh môn ${subject || 'Toán học'} gửi hình ảnh đính kèm.
 Loại yêu cầu: ${taskType || 'Phân tích & Hướng dẫn giải chi tiết'}
-Câu hỏi / Thắc mắc của học sinh: ${userQuery || 'Hãy phân tích chữ viết tay/hình vẽ, chỉ ra bẫy và hướng dẫn phương pháp giải chuẩn 4 bước.'}
+Câu hỏi / Thắc mắc của học sinh: ${userQuery || 'Hãy phân tích chữ viết tay/hình vẽ, chỉ ra bẫy và hướng dẫn phương pháp giải chuẩn 4 bước.'}${rag.formattedContext}
 Hãy phân tích cặn kẽ và giải đáp tận tình!`,
       },
     ];
@@ -1734,17 +1943,28 @@ Hãy phân tích cặn kẽ và giải đáp tận tình!`,
       responseMimeType: 'text/plain',
     });
 
-    res.json({ success: true, analysis: response.text });
+    res.json({ success: true, analysis: response.text, ragSources: rag.matches });
   } catch (error: any) {
     console.error('Error in vision tutor:', error);
     res.status(500).json({ error: 'Gia sư AI Vision chưa thể phân tích ảnh lúc này. Vui lòng thử lại.' });
   }
 });
 
-// Endpoint: Interactive Step-by-Step Deep Explainer (Chat hỏi sâu từng bước với AI)
+// Endpoint: Interactive Step-by-Step Deep Explainer + RAG
 app.post('/api/gemini/step-by-step-chat', async (req, res) => {
   try {
-    const { question, currentStep, userQuestion, previousDiscussion } = req.body;
+    const { question, currentStep, userQuestion, previousDiscussion, subject, questionId } = req.body;
+    const qPrompt = typeof question === 'object' ? (question?.prompt || JSON.stringify(question)) : String(question || '');
+
+    const rag = await retrieveKnowledgeContext(
+      {
+        queryText: `${subject || ''} ${qPrompt} ${userQuestion || ''}`,
+        subject: subject || 'Tổng hợp',
+        questionId: questionId || question?.id,
+        topK: 4,
+      },
+      getGeminiClient
+    ).catch(() => ({ formattedContext: '', matches: [] }));
 
     const systemInstruction = `
 Bạn là Gia Sư AI Chuyên Sâu Từng Bước (Interactive Step-by-Step Explainer) cho thí sinh ôn thi 2027.
@@ -1763,7 +1983,7 @@ ${currentStep || 'Toàn bộ tiến trình giải'}
 CÂU HỎI THẮC MẮC CỦA HỌC SINH:
 "${userQuestion}"
 
-${previousDiscussion ? `Lịch sử trao đổi trước đó:\n${previousDiscussion}` : ''}
+${previousDiscussion ? `Lịch sử trao đổi trước đó:\n${previousDiscussion}` : ''}${rag.formattedContext}
 
 Hãy giải thích ngắn gọn, súc tích, bóc tách tận gốc bản chất để học sinh hiểu sâu và không bao giờ quên!
 `;
@@ -1774,10 +1994,133 @@ Hãy giải thích ngắn gọn, súc tích, bóc tách tận gốc bản chất
       responseMimeType: 'text/plain',
     });
 
-    res.json({ success: true, reply: response.text });
+    res.json({ success: true, reply: response.text, ragSources: rag.matches });
   } catch (error: any) {
     console.error('Error in step-by-step chat:', error);
     res.status(500).json({ error: 'Không thể giải thích bước này lúc này.' });
+  }
+});
+
+// ==================== DAILY SELF-IMPROVING AI PIPELINE (2:00 AM CRON + RAG) ====================
+const handleCronDailyAiUpgrade = async (req: express.Request, res: express.Response) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret && cronSecret.trim().length > 0) {
+      const authHeader = String(req.headers.authorization || '');
+      const xSecret = String(req.headers['x-cron-secret'] || '');
+      if (authHeader !== `Bearer ${cronSecret}` && xSecret !== cronSecret) {
+        res.status(401).json({ error: 'Unauthorized cron trigger.' });
+        return;
+      }
+    }
+
+    const runLog = await runDailySelfImprovementPipeline({
+      triggeredBy: req.method === 'GET' ? 'vercel_cron' : 'manual_admin',
+      getGeminiClient,
+      extraNotes: Array.isArray(req.body?.extraNotes) ? req.body.extraNotes : undefined,
+    });
+
+    res.json({
+      success: true,
+      runLog,
+      status: getSelfImproveStatus(),
+    });
+  } catch (error: any) {
+    console.error('[Daily AI Upgrade Pipeline] Error:', error);
+    res.status(500).json({ error: 'Không thể chạy tiến trình nâng cấp AI tự động.', details: error?.message });
+  }
+};
+
+app.get('/api/cron/daily-ai-upgrade', handleCronDailyAiUpgrade);
+app.post('/api/cron/daily-ai-upgrade', handleCronDailyAiUpgrade);
+
+app.post('/api/ai/run-daily-upgrade', async (req, res) => {
+  try {
+    const runLog = await runDailySelfImprovementPipeline({
+      triggeredBy: 'manual_admin',
+      getGeminiClient,
+      extraNotes: Array.isArray(req.body?.extraNotes) ? req.body.extraNotes : undefined,
+    });
+    res.json({
+      success: true,
+      runLog,
+      status: getSelfImproveStatus(),
+    });
+  } catch (error: any) {
+    console.error('[Manual AI Upgrade] Error:', error);
+    res.status(500).json({ error: 'Chưa thể chạy nâng cấp AI lúc này.', details: error?.message });
+  }
+});
+
+app.get('/api/ai/self-improve-status', (_req, res) => {
+  res.json({ success: true, status: getSelfImproveStatus() });
+});
+
+app.post('/api/ai/sync-catalog', (req, res) => {
+  try {
+    const result = syncCatalogSnapshot({
+      documents: Array.isArray(req.body?.documents) ? req.body.documents : undefined,
+      exams: Array.isArray(req.body?.exams) ? req.body.exams : undefined,
+    });
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Sync catalog failed.' });
+  }
+});
+
+app.post('/api/ai/ingest-knowledge', async (req, res) => {
+  try {
+    const { sourceType, sourceId, subject, title, text, isGoldenContext } = req.body || {};
+    if (!title || !text) {
+      res.status(400).json({ error: 'Thiếu tiêu đề hoặc nội dung cần nạp vào KnowledgeBase.' });
+      return;
+    }
+    const result = await ingestDocumentOrTextToRag(
+      {
+        sourceType: sourceType || 'document',
+        sourceId: sourceId || `doc_${Date.now()}`,
+        subject: subject || 'Tổng hợp',
+        title,
+        text,
+        isGoldenContext: Boolean(isGoldenContext),
+      },
+      getGeminiClient
+    );
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Ingest knowledge failed.' });
+  }
+});
+
+app.post('/api/ai/tutor-feedback', (req, res) => {
+  try {
+    const { questionId, examId, subject, rating, questionPrompt, previousExplanation, userComment } = req.body || {};
+    if (!questionId || (rating !== 'up' && rating !== 'down')) {
+      res.status(400).json({ error: 'Thiếu questionId hoặc đánh giá rating (up/down).' });
+      return;
+    }
+    const record = recordTutorFeedback({
+      questionId,
+      examId,
+      subject: subject || 'Tổng hợp',
+      rating,
+      questionPrompt,
+      previousExplanation,
+      userComment,
+    });
+    res.json({ success: true, record });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Feedback save failed.' });
+  }
+});
+
+app.post('/api/ai/attempt-telemetry', (req, res) => {
+  try {
+    const results = Array.isArray(req.body?.results) ? req.body.results : [];
+    const summary = recordAttemptTelemetry(results);
+    res.json({ success: true, ...summary });
+  } catch (error: any) {
+    res.status(500).json({ error: error?.message || 'Telemetry save failed.' });
   }
 });
 
@@ -1914,6 +2257,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 THPTQG & V-ACT 2027 Academy server running on http://0.0.0.0:${PORT}`);
+    startDaily2AmAiScheduler(getGeminiClient);
   });
 }
 

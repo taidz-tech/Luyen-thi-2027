@@ -8,6 +8,7 @@ import { PdfRendererService } from '../services/pdfRenderer';
 import { classifyFirebaseAuthError, ClassifiedAuthError } from '../utils/pdfChunkUtils';
 import { FirebaseDomainHelpBanner } from './FirebaseDomainHelpBanner';
 import { EBookReaderModal } from './EBookReaderModal';
+import { matchesSubjectFilter } from '../utils/examSubjectAndEssay';
 import { 
   BookOpen, Search, Sparkles, Download, Eye, Plus, 
   Trash2, Bookmark, FileText, CheckCircle2, RefreshCw,
@@ -50,7 +51,7 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
   const [cloudAuthStatus, setCloudAuthStatus] = useState(() => CloudSyncService.getCloudAuthStatus());
 
   const [newTitle, setNewTitle] = useState<string>('');
-  const [newSubject, setNewSubject] = useState<string>('Toán');
+  const [newSubject, setNewSubject] = useState<string>('Toán Học');
   const [newCategory, setNewCategory] = useState<StudyDocument['category']>('ebook');
   const [newAuthor, setNewAuthor] = useState<string>(currentUser.name);
   const [newDescription, setNewDescription] = useState<string>('');
@@ -417,9 +418,8 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
 
   // Filter documents
   const filteredDocs = documents.filter((doc) => {
-    if (subjectFilter !== 'all') {
-      const matchSubj = doc.subject.toLowerCase().includes(subjectFilter.toLowerCase());
-      if (!matchSubj) return false;
+    if (subjectFilter !== 'all' && !matchesSubjectFilter(doc.subject, subjectFilter)) {
+      return false;
     }
     if (categoryFilter !== 'all' && doc.category !== categoryFilter) {
       return false;
@@ -515,7 +515,7 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 flex flex-col md:flex-row items-center justify-between gap-4">
+      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
         {/* Search Input */}
         <div className="relative w-full md:w-80">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -524,7 +524,7 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm tên sách, tác giả, chuyên đề..."
-            className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+            className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
           />
         </div>
 
@@ -532,11 +532,11 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
         <div className="flex items-center gap-3 w-full md:w-auto flex-wrap">
           {/* Subject Filter */}
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-slate-400 whitespace-nowrap">Môn học:</span>
+            <span className="text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">Môn học:</span>
             <select
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 font-semibold focus:outline-none focus:border-emerald-400"
+              className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-300 font-semibold focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
             >
               <option value="all">Tất Cả Các Môn</option>
               {STANDARD_SUBJECTS.map((s) => (
@@ -549,11 +549,11 @@ export const DocumentLibrary: React.FC<DocumentLibraryProps> = ({
 
           {/* Category Filter */}
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-slate-400 whitespace-nowrap">Thể loại:</span>
+            <span className="text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">Thể loại:</span>
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 font-semibold focus:outline-none focus:border-emerald-400"
+              className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-300 font-semibold focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
             >
               <option value="all">Tất Cả Thể Loại</option>
               <option value="ebook">Sách E-Book Trọn Bộ</option>

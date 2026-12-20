@@ -26,8 +26,10 @@ import { AttendanceModal } from './components/AttendanceModal';
 import { ExamScheduleSettingsModal } from './components/ExamScheduleSettingsModal';
 import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import firestoreRulesRaw from '../firestore.rules?raw';
+import { useTheme } from './utils/theme';
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [currentView, setCurrentView] = useState<'exams' | 'admin' | 'my_history' | 'leaderboard' | 'documents'>('exams');
@@ -57,10 +59,39 @@ export default function App() {
   const autoMigratedUidRef = useRef<string | null>(null);
 
   const refreshData = () => {
-    setExams(StorageService.getExams());
-    setBooksCount(StorageService.getDocuments().length);
+    const nextExams = StorageService.getExams();
+    const nextDocs = StorageService.getDocuments();
+    setExams(nextExams);
+    setBooksCount(nextDocs.length);
     setAttempts(StorageService.getAttempts());
     setNotifications(StorageService.getNotifications());
+
+    // Keep server-side Daily 2:00 AM AI RAG store synced with latest exams & documents
+    fetch('/api/ai/sync-catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        documents: nextDocs.slice(0, 30).map((d) => ({
+          id: d.id,
+          title: d.title,
+          subject: d.subject,
+          content: (d.pages || []).map((p) => p.content).join('\n').slice(0, 4000) || d.description || '',
+          updatedAt: d.updatedAt || d.createdAt,
+        })),
+        exams: nextExams.slice(0, 30).map((ex) => ({
+          id: ex.id,
+          title: ex.title,
+          subject: ex.subject,
+          updatedAt: ex.updatedAt || ex.createdAt,
+          questions: (ex.questions || []).slice(0, 30).map((q) => ({
+            id: q.id,
+            prompt: q.prompt,
+            explanation: q.explanation,
+            difficulty: q.difficulty,
+          })),
+        })),
+      }),
+    }).catch(() => {});
   };
 
   // 1. Auth Readiness Gate & Local Storage Sync (never attaches Firestore listeners before user is authenticated)
@@ -260,13 +291,13 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 relative font-sans">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 relative font-sans transition-colors duration-200">
       {/* Dynamic ambient particles background */}
       <ParticlesBackground />
 
       {!authReady ? (
         <div className="relative z-10 min-h-screen flex items-center justify-center">
-          <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-sm text-amber-300 font-semibold shadow-xl">
+          <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-sm text-amber-600 dark:text-amber-300 font-semibold shadow-xl">
             <RefreshCw className="w-4 h-4 animate-spin" />
             <span>Đang đồng bộ tài khoản &amp; kho đề thi đám mây...</span>
           </div>
@@ -276,6 +307,8 @@ export default function App() {
           onAuthSuccess={handleAuthSuccess}
           totalExamsCount={exams.length}
           totalBooksCount={booksCount}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
       ) : activeExam ? (
         /* Test Room */
@@ -302,6 +335,8 @@ export default function App() {
             onOpenErrorNotebook={() => setShowErrorNotebook(true)}
             onOpenVisionTutor={() => setShowVisionTutor(true)}
             onOpenAttendance={() => setShowAttendanceModal(true)}
+            theme={theme}
+            onToggleTheme={toggleTheme}
           />
 
           {/* Lightweight Toast & One-Time Firestore Rules Helper */}
@@ -435,12 +470,12 @@ export default function App() {
           </main>
 
           {/* Footer */}
-          <footer className="border-t border-slate-800/80 bg-slate-950/80 backdrop-blur-md py-6 px-4 text-center text-xs text-slate-500 mt-auto">
+          <footer className="border-t border-slate-200 dark:border-slate-800/80 bg-white/80 dark:bg-slate-950/80 backdrop-blur-md py-6 px-4 text-center text-xs text-slate-500 mt-auto">
             <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
               <div>
                 © 2027 Cổng Luyện Thi &amp; Thi Thử THPT Quốc Gia - V-ACT Hoàng Gia. All rights reserved.
               </div>
-              <div className="flex items-center gap-3 text-slate-400">
+              <div className="flex items-center gap-3 text-slate-600 dark:text-slate-400">
                 <span>Chuẩn cấu trúc 2027 Bộ GD&amp;ĐT</span>
                 <span>•</span>
                 <span>ĐHQG TP.HCM &amp; Hà Nội</span>

@@ -2,13 +2,18 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Exam, Question, StudentAnswerValue, TrueFalseUserAnswer, EssayUserAnswer, User } from '../types';
 import { StorageService } from '../services/storage';
 import { getActivePassageForIndex } from '../utils/passageGroups';
+import {
+  countEssayWordsAndChars,
+  getEssayWorkspaceProfile,
+  isEssayAnswerProvided,
+} from '../utils/examSubjectAndEssay';
 import { MathText } from './MathText';
 import { MathDiagram } from './MathDiagram';
 import { 
   Clock, ArrowLeft, ArrowRight, Flag, CheckCircle2, XCircle, AlertTriangle, 
   Upload, Sparkles, Send, Brain, RefreshCw, Check, ShieldAlert, Infinity as InfinityIcon,
   Layers, BookOpen, ChevronDown, ChevronUp, Type, FileText, Lock, Flame, Zap, MessageSquare, Pin,
-  Sun, Moon
+  Sun, Moon, ThumbsUp, ThumbsDown, PenLine, Camera
 } from 'lucide-react';
 
 interface ExamRoomProps {
@@ -68,6 +73,10 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
 
   // Deep AI tutor explanation state
   const [aiTutorLoading, setAiTutorLoading] = useState(false);
+  const [aiTutorRagCount, setAiTutorRagCount] = useState<number>(0);
+  const [tutorRatings, setTutorRatings] = useState<Record<string, 'up' | 'down'>>({});
+  const [essayInputTab, setEssayInputTab] = useState<Record<string, 'type' | 'photo'>>({});
+  const [essayError, setEssayError] = useState<string | null>(null);
   const [aiTutorResponse, setAiTutorResponse] = useState<string | null>(null);
 
   // Check & Lock Question States (Yêu cầu: Không đưa đáp án giải ngay, có nút Check để chấm và khóa câu)
@@ -215,6 +224,24 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       correctAnswerText = q.correctAnswer;
     }
 
+    // Send non-blocking telemetry for Daily 2:00 AM Difficulty Calibration & Feedback Loop
+    fetch('/api/ai/attempt-telemetry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        results: [
+          {
+            questionId: q.id,
+            examId: exam.id,
+            subject: exam.subject,
+            promptSnippet: (q.prompt || '').slice(0, 220),
+            isCorrect,
+            currentDifficulty: q.difficulty || 'medium',
+          },
+        ],
+      }),
+    }).catch(() => {});
+
     // Tự động lưu câu sai vào Smart Error Notebook
     if (!isCorrect && userAns !== undefined) {
       StorageService.saveErrorItems([
@@ -233,7 +260,24 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
     }
   };
 
-  // Interactive Step-by-Step AI Explainer (Chat hỏi sâu từng bước với AI)
+  // Report thumbs-up / thumbs-down feedback on Gia Sư AI responses for the 2:00 AM Golden Context loop
+  const handleTutorFeedback = (key: string, rating: 'up' | 'down', explanationText: string) => {
+    setTutorRatings((prev) => ({ ...prev, [key]: rating }));
+    fetch('/api/ai/tutor-feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        questionId: currentQ.id,
+        examId: exam.id,
+        subject: exam.subject,
+        rating,
+        questionPrompt: currentQ.prompt,
+        previousExplanation: explanationText || currentQ.explanation,
+      }),
+    }).catch(() => {});
+  };
+
+  // Interactive Step-by-Step AI Explainer (Chat hỏi sâu từng bước với AI + RAG)
   const handleAskStepExplainer = async () => {
     if (!stepExplainerQuery.trim()) return;
 
@@ -244,6 +288,8 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           question: currentQ,
+          questionId: currentQ.id,
+          subject: exam.subject,
           currentStep: currentQ.explanation,
           userQuestion: stepExplainerQuery.trim(),
         }),
@@ -252,6 +298,9 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       const data = await res.json();
       if (data.success && data.reply) {
         setStepExplainerResponse(data.reply);
+        if (Array.isArray(data.ragSources)) {
+          setAiTutorRagCount(data.ragSources.length);
+        }
       }
     } catch (e) {
       console.error('Error in step explainer:', e);
@@ -276,24 +325,56 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       };
       setAnswers((prev) => ({ ...prev, [qId]: updated }));
 
-      await gradeEssayWithAI(qId, base64, file.type);
+      await gradeEssayWithAI(qId, {
+        imageBase64: base64,
+        mimeType: file.type,
+        typedText: currentEssay.typedText,
+      });
     };
     reader.readAsDataURL(file);
   };
 
-  const gradeEssayWithAI = async (qId: string, base64: string, mimeType: string) => {
+  const handleEssayTextChange = (qId: string, text: string) => {
+    const prevEssay = (answers[qId] as EssayUserAnswer) || {};
+    setAnswers((prev) => ({
+      ...prev,
+      [qId]: {
+        ...prevEssay,
+        typedText: text,
+      },
+    }));
+  };
+
+  const gradeEssayWithAI = async (
+    qId: string,
+    payload: { imageBase64?: string; mimeType?: string; typedText?: string }
+  ) => {
     const q = exam.questions.find((item) => item.id === qId);
     if (!q || q.type !== 'essay') return;
 
+    const cleanTyped = (payload.typedText || '').trim();
+    if (!payload.imageBase64 && !cleanTyped) {
+      setEssayError('Vui lòng gõ bài làm hoặc tải ảnh bài làm viết tay trước khi chấm điểm.');
+      return;
+    }
+
+    setEssayError(null);
     setEssayGradingLoading(true);
     try {
       const res = await fetch('/api/gemini/grade-essay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          imageBase64: base64,
-          mimeType: mimeType || 'image/jpeg',
+          imageBase64: payload.imageBase64,
+          mimeType: payload.mimeType || 'image/jpeg',
+          typedAnswer: cleanTyped,
+          questionId: q.id,
           questionPrompt: q.prompt,
+          section: q.section,
+          subject: exam.subject,
+          examTitle: exam.title,
+          sampleSolution: q.sampleSolution,
+          explanation: q.explanation,
           rubric: q.rubric,
           maxPoints: q.maxPoints,
         }),
@@ -309,6 +390,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
             [qId]: {
               ...prevEssay,
               aiGraded: true,
+              gradingStandard: evalResult.gradingStandard,
               scoreAwarded: evalResult.scoreAwarded,
               feedback: evalResult.feedbackSummary,
               transcription: evalResult.transcribedText,
@@ -319,9 +401,12 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
         if (isPractice) {
           setRevealedExplanations((prev) => ({ ...prev, [qId]: true }));
         }
+      } else {
+        setEssayError(data?.error || 'Không thể chấm bài tự luận lúc này.');
       }
     } catch (err) {
       console.error('Lỗi khi chấm bài tự luận với AI:', err);
+      setEssayError('Lỗi kết nối khi chấm bài tự luận. Vui lòng thử lại.');
     } finally {
       setEssayGradingLoading(false);
     }
@@ -330,12 +415,14 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   const handleAskAiTutor = async () => {
     setAiTutorLoading(true);
     setAiTutorResponse(null);
+    setAiTutorRagCount(0);
     try {
       const res = await fetch('/api/gemini/explain-question', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           question: currentQ,
+          questionId: currentQ.id,
           studentAnswer: answers[currentQ.id],
           subject: exam.subject,
         }),
@@ -343,6 +430,9 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       const data = await res.json();
       if (data.success) {
         setAiTutorResponse(data.explanation);
+        if (Array.isArray(data.ragSources)) {
+          setAiTutorRagCount(data.ragSources.length);
+        }
       }
     } catch (e) {
       console.error(e);
@@ -359,8 +449,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       return ['a', 'b', 'c', 'd'].some((k) => (obj as any)[k] !== undefined);
     }
     if (q.type === 'essay') {
-      const essay = val as EssayUserAnswer;
-      return !!essay.imageBase64;
+      return isEssayAnswerProvided(val);
     }
     return true;
   };
@@ -371,9 +460,30 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
     setShowSubmitModal(false);
     const timeSpent = isUnlimited ? secondsElapsed : ((exam.timeMinutes || 60) * 60 - secondsLeft);
 
-    // Auto-save all wrong answers to Error Notebook
+    // Auto-save all wrong answers to Error Notebook & report global attempt telemetry
     try {
       const grading = StorageService.gradeExam(exam, answers);
+      const telemetryResults = grading.breakdown
+        .filter((b) => answers[b.questionId] !== undefined)
+        .map((b) => {
+          const q = exam.questions.find((item) => item.id === b.questionId);
+          return {
+            questionId: b.questionId,
+            examId: exam.id,
+            subject: exam.subject,
+            promptSnippet: (q?.prompt || '').slice(0, 220),
+            isCorrect: b.isFullyCorrect,
+            currentDifficulty: q?.difficulty || 'medium',
+          };
+        });
+      if (telemetryResults.length > 0) {
+        fetch('/api/ai/attempt-telemetry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ results: telemetryResults }),
+        }).catch(() => {});
+      }
+
       const wrongItems = grading.breakdown
         .filter((b) => !b.isFullyCorrect && answers[b.questionId] !== undefined)
         .map((b) => {
@@ -1255,39 +1365,122 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                     </div>
                   )}
 
-                  {/* Type 4: Essay */}
-                  {currentQ.type === 'essay' && (
-                    <div className="p-6 rounded-2xl bg-slate-950/60 border border-slate-800 space-y-5">
-                      <div className="flex items-start justify-between gap-4">
-                        <div>
-                          <h4 className="text-sm font-bold text-amber-300 flex items-center gap-1.5">
-                            <Sparkles className="w-4 h-4 text-amber-400" />
-                            Chấm Điểm Tự Luận Qua Ảnh Viết Tay Bằng Gemini AI Vision
-                          </h4>
-                          <p className="text-xs text-slate-400 mt-1">
-                            Hãy làm bài giải ra giấy, chụp ảnh rõ nét và tải lên. AI sẽ OCR đọc bài và chấm theo barem.
-                          </p>
-                        </div>
-                        <span className="text-xs font-bold text-slate-300 px-3 py-1 rounded-xl bg-slate-800 border border-slate-700">
-                          Điểm tối đa: {currentQ.maxPoints ?? currentQ.points ?? 2}đ
-                        </span>
-                      </div>
+                  {/* Type 4: Essay — Ngữ Văn ("Làm văn") & Non-STEM large split typed workspace; STEM calculation photo-first */}
+                  {currentQ.type === 'essay' && (() => {
+                    const profile = getEssayWorkspaceProfile(exam.subject, currentQ);
+                    const essayVal = (answers[currentQ.id] as EssayUserAnswer) || {};
+                    const activeEssayTab =
+                      essayInputTab[currentQ.id] || (profile.prefersTypedEditor ? 'type' : 'photo');
+                    const wordStats = countEssayWordsAndChars(essayVal.typedText || '');
 
-                      {/* Rubric display */}
-                      <div className="bg-slate-900/80 p-4 rounded-xl border border-slate-800 text-xs space-y-2">
-                        <div className="font-semibold text-slate-300 uppercase tracking-wider text-[11px]">
-                          Barem chấm điểm chi tiết:
-                        </div>
-                        {(currentQ.rubric || []).map((r, rIdx) => (
-                          <div key={rIdx} className="flex items-center justify-between gap-2 text-slate-400">
-                            <span>• {r.step}</span>
-                            <span className="font-bold text-amber-400 shrink-0">+{r.points}đ</span>
+                    return (
+                      <div
+                        className={`p-5 sm:p-6 rounded-2xl border space-y-5 ${
+                          isPaper
+                            ? 'bg-slate-50 border-slate-200 text-slate-900'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-100'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                          <div>
+                            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 mb-1.5">
+                              {profile.badgeLabel}
+                            </div>
+                            <h4
+                              className={`text-sm font-bold flex items-center gap-1.5 ${
+                                isPaper ? 'text-slate-900' : 'text-amber-300'
+                              }`}
+                            >
+                              <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                              {profile.editorTitle}
+                            </h4>
+                            <p className={`text-xs mt-1 ${isPaper ? 'text-slate-600' : 'text-slate-400'}`}>
+                              {profile.editorHint}
+                            </p>
                           </div>
-                        ))}
-                      </div>
+                          <span
+                            className={`text-xs font-bold px-3 py-1 rounded-xl border shrink-0 self-start ${
+                              isPaper
+                                ? 'bg-white border-slate-300 text-slate-800'
+                                : 'bg-slate-800 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            Điểm tối đa: {currentQ.maxPoints ?? currentQ.points ?? 2}đ
+                          </span>
+                        </div>
 
-                      {/* Photo upload input */}
-                      <div className="space-y-3">
+                        {/* Grading Standard & Rubric display */}
+                        <div
+                          className={`p-4 rounded-xl border text-xs space-y-2 ${
+                            isPaper ? 'bg-white border-slate-200' : 'bg-slate-900/80 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={`font-semibold uppercase tracking-wider text-[11px] ${
+                                isPaper ? 'text-slate-700' : 'text-slate-300'
+                              }`}
+                            >
+                              Tiêu chí &amp; Barem chấm điểm:
+                            </span>
+                            <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-300">
+                              {profile.gradingStandardLabel}
+                            </span>
+                          </div>
+                          {(currentQ.rubric || []).map((r, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className={`flex items-center justify-between gap-2 ${
+                                isPaper ? 'text-slate-600' : 'text-slate-400'
+                              }`}
+                            >
+                              <span>• {r.step}</span>
+                              <span className="font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                                +{r.points}đ
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Mode Switcher: Typed Editor vs Handwritten Photo */}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setEssayInputTab((prev) => ({ ...prev, [currentQ.id]: 'type' }))}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                              activeEssayTab === 'type'
+                                ? 'bg-amber-500 text-slate-950 border-amber-500 shadow'
+                                : isPaper
+                                ? 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            <PenLine className="w-3.5 h-3.5" />
+                            <span>Gõ Bài Làm Trực Tiếp</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEssayInputTab((prev) => ({ ...prev, [currentQ.id]: 'photo' }))}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                              activeEssayTab === 'photo'
+                                ? 'bg-amber-500 text-slate-950 border-amber-500 shadow'
+                                : isPaper
+                                ? 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Tải Ảnh Chụp Viết Tay</span>
+                          </button>
+                        </div>
+
+                        {essayError && (
+                          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-200 text-xs">
+                            {essayError}
+                          </div>
+                        )}
+
+                        {/* Hidden file input shared by photo tab */}
                         <input
                           ref={fileInputRef}
                           type="file"
@@ -1296,82 +1489,174 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                           className="hidden"
                         />
 
-                        {!(answers[currentQ.id] as EssayUserAnswer)?.imageBase64 ? (
-                          <button
-                            onClick={() => fileInputRef.current?.click()}
-                            disabled={essayGradingLoading}
-                            className="w-full py-8 border-2 border-dashed border-slate-700 hover:border-amber-400 rounded-2xl flex flex-col items-center justify-center gap-2 hover:bg-slate-900/50 transition-all cursor-pointer group"
-                          >
-                            <div className="p-3 rounded-full bg-slate-800 group-hover:bg-amber-500/20 text-slate-400 group-hover:text-amber-300 transition-colors">
-                              <Upload className="w-6 h-6" />
+                        {activeEssayTab === 'type' ? (
+                          <div className="space-y-3">
+                            {/* Large Typed Essay Workspace (top prompt stays visible right above!) */}
+                            <label htmlFor={`essay-editor-${currentQ.id}`} className="sr-only">
+                              Khung gõ bài tự luận
+                            </label>
+                            <textarea
+                              id={`essay-editor-${currentQ.id}`}
+                              value={essayVal.typedText || ''}
+                              onChange={(e) => handleEssayTextChange(currentQ.id, e.target.value)}
+                              disabled={isLocked}
+                              placeholder={
+                                profile.mode === 'ngu_van_lam_van'
+                                  ? 'Bắt đầu viết bài văn / đoạn văn của bạn tại đây...\n\nGợi ý: Mở bài nêu vấn đề -> Thân bài triển khai từng luận điểm, lí lẽ và dẫn chứng -> Kết bài khẳng định ý nghĩa & liên hệ bản thân.'
+                                  : 'Nhập câu trả lời tự luận của bạn thật chi tiết tại đây...'
+                              }
+                              className={`w-full ${
+                                profile.prefersTypedEditor
+                                  ? 'min-h-[340px] sm:min-h-[420px]'
+                                  : 'min-h-[200px] sm:min-h-[240px]'
+                              } p-4 sm:p-5 rounded-2xl border text-sm sm:text-base leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-amber-500/40 focus:border-amber-500 transition ${
+                                isPaper
+                                  ? 'bg-white border-slate-300 text-slate-900 placeholder-slate-400'
+                                  : 'bg-slate-900 border-slate-700 text-slate-100 placeholder-slate-500'
+                              }`}
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className={`text-xs font-medium ${isPaper ? 'text-slate-600' : 'text-slate-400'}`}>
+                                <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                                  {wordStats.words}
+                                </span>{' '}
+                                từ •{' '}
+                                <span className="font-mono font-bold">{wordStats.chars}</span> ký tự
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  gradeEssayWithAI(currentQ.id, {
+                                    typedText: essayVal.typedText,
+                                    imageBase64: essayVal.imageBase64,
+                                  })
+                                }
+                                disabled={essayGradingLoading || (!essayVal.typedText?.trim() && !essayVal.imageBase64)}
+                                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-md transition cursor-pointer disabled:opacity-50"
+                              >
+                                {essayGradingLoading ? (
+                                  <RefreshCw className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Brain className="w-4 h-4" />
+                                )}
+                                <span>{essayGradingLoading ? 'AI Đang Chấm Bài...' : 'Chấm Điểm Bằng AI Ngay'}</span>
+                              </button>
                             </div>
-                            <span className="text-sm font-semibold text-slate-300 group-hover:text-amber-300">
-                              Nhấn để tải lên ảnh chụp bài làm viết tay (.jpg, .png)
-                            </span>
-                            <span className="text-xs text-slate-500">
-                              Hỗ trợ ảnh chụp từ điện thoại hoặc máy tính
-                            </span>
-                          </button>
+                          </div>
                         ) : (
-                          <div className="space-y-4">
-                            <div className="relative rounded-2xl overflow-hidden border border-slate-700 max-h-72 flex items-center justify-center bg-black/40">
-                              <img
-                                src={(answers[currentQ.id] as EssayUserAnswer).imageBase64}
-                                alt="Bài làm viết tay"
-                                className="max-h-72 object-contain"
-                              />
+                          <div className="space-y-3">
+                            {!essayVal.imageBase64 ? (
                               <button
+                                type="button"
                                 onClick={() => fileInputRef.current?.click()}
-                                className="absolute bottom-3 right-3 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-600 text-xs font-semibold text-slate-200 flex items-center gap-1.5 shadow"
+                                disabled={essayGradingLoading}
+                                className={`w-full py-10 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center gap-2 transition-all cursor-pointer group ${
+                                  isPaper
+                                    ? 'border-slate-300 hover:border-amber-500 bg-white'
+                                    : 'border-slate-700 hover:border-amber-400 hover:bg-slate-900/50'
+                                }`}
                               >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                                Đổi Ảnh Khác
+                                <div className="p-3 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 group-hover:text-amber-500 transition-colors">
+                                  <Upload className="w-6 h-6" />
+                                </div>
+                                <span className={`text-sm font-semibold ${isPaper ? 'text-slate-800' : 'text-slate-300'}`}>
+                                  Nhấn để tải lên ảnh chụp bài làm viết tay (.jpg, .png)
+                                </span>
+                                <span className="text-xs text-slate-500">
+                                  Hỗ trợ ảnh chụp từ điện thoại hoặc máy tính
+                                </span>
                               </button>
-                            </div>
-
-                            {essayGradingLoading ? (
-                              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-3 text-amber-300 text-xs sm:text-sm animate-pulse">
-                                <RefreshCw className="w-5 h-5 animate-spin text-amber-400 shrink-0" />
-                                <div>
-                                  <div className="font-bold">Gemini AI Vision đang đọc chữ viết tay...</div>
-                                  <div className="text-xs text-slate-400">
-                                    Đang đối chiếu bài làm với các bước trong Barem chấm điểm chính thức.
-                                  </div>
-                                </div>
-                              </div>
-                            ) : (answers[currentQ.id] as EssayUserAnswer)?.aiGraded ? (
-                              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-3">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                                    Đã Chấm Điểm Bởi Gemini AI Vision
-                                  </span>
-                                  <span className="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-extrabold text-sm border border-emerald-500/40">
-                                    {(answers[currentQ.id] as EssayUserAnswer).scoreAwarded} / {currentQ.maxPoints} Điểm
-                                  </span>
-                                </div>
-
-                                <p className="text-xs text-slate-300 italic">
-                                  "{(answers[currentQ.id] as EssayUserAnswer).feedback}"
-                                </p>
-                              </div>
                             ) : (
-                              <button
-                                onClick={() => {
-                                  const b64 = (answers[currentQ.id] as EssayUserAnswer).imageBase64;
-                                  if (b64) gradeEssayWithAI(currentQ.id, b64, 'image/jpeg');
-                                }}
-                                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Brain className="w-4 h-4" />
-                                Chấm Điểm Bằng AI Ngay
-                              </button>
+                              <div className="space-y-3">
+                                <div className="relative rounded-2xl overflow-hidden border border-slate-300 dark:border-slate-700 max-h-72 flex items-center justify-center bg-black/10 dark:bg-black/40">
+                                  <img
+                                    src={essayVal.imageBase64}
+                                    alt="Bài làm viết tay"
+                                    className="max-h-72 object-contain"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="absolute bottom-3 right-3 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-600 text-xs font-semibold text-slate-200 flex items-center gap-1.5 shadow cursor-pointer"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    Đổi Ảnh Khác
+                                  </button>
+                                </div>
+                                {!essayVal.aiGraded && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      gradeEssayWithAI(currentQ.id, {
+                                        imageBase64: essayVal.imageBase64,
+                                        typedText: essayVal.typedText,
+                                      })
+                                    }
+                                    disabled={essayGradingLoading}
+                                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                  >
+                                    <Brain className="w-4 h-4" />
+                                    Chấm Điểm Bằng AI Ngay
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {essayGradingLoading && (
+                          <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-3 text-amber-700 dark:text-amber-300 text-xs sm:text-sm">
+                            <RefreshCw className="w-5 h-5 animate-spin text-amber-500 shrink-0" />
+                            <div>
+                              <div className="font-bold">AI Giám Khảo đang chấm bài tự luận của bạn...</div>
+                              <div className="text-xs opacity-80">
+                                Đang đối chiếu với đáp án gốc hoặc barem chuẩn Bộ GD&amp;ĐT &amp; SGK mới.
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {!essayGradingLoading && essayVal.aiGraded && (
+                          <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                Đã Chấm Điểm •{' '}
+                                {essayVal.gradingStandard === 'file_key'
+                                  ? 'Đối chiếu đáp án & barem gốc'
+                                  : 'Chuẩn Bộ GD&ĐT & SGK mới'}
+                              </span>
+                              <span className="px-3 py-1 rounded-xl bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 font-extrabold text-sm border border-emerald-500/40">
+                                {essayVal.scoreAwarded} / {currentQ.maxPoints} Điểm
+                              </span>
+                            </div>
+                            <p className={`text-xs sm:text-sm italic leading-relaxed ${isPaper ? 'text-slate-700' : 'text-slate-200'}`}>
+                              "{essayVal.feedback}"
+                            </p>
+                            {Array.isArray(essayVal.stepScores) && essayVal.stepScores.length > 0 && (
+                              <div className="space-y-1.5 pt-2 border-t border-emerald-500/20">
+                                {essayVal.stepScores.map((ss, sIdx) => (
+                                  <div key={sIdx} className="flex items-start justify-between gap-2 text-xs">
+                                    <div>
+                                      <span className="font-semibold">{ss.step}</span>
+                                      {ss.comment && (
+                                        <span className={`block text-[11px] ${isPaper ? 'text-slate-600' : 'text-slate-400'}`}>
+                                          {ss.comment}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
+                                      {ss.pointsAwarded}/{ss.maxPoints}đ
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
                             )}
                           </div>
                         )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* NÚT CHECK & KHÓA CÂU HỎI (THEO YÊU CẦU ĐẶC BIỆT CỦA BẠN) */}
                   {!isLocked ? (
@@ -1483,8 +1768,37 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                         </div>
 
                         {stepExplainerResponse && (
-                          <div className="p-4 rounded-xl bg-purple-950/40 border border-purple-500/40 text-xs text-slate-200 leading-relaxed mt-2 animate-in fade-in">
+                          <div className="p-4 rounded-xl bg-purple-950/40 border border-purple-500/40 text-xs text-slate-200 leading-relaxed mt-2 space-y-2.5 animate-in fade-in">
                             <MathText content={stepExplainerResponse} />
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-purple-500/20">
+                              <span className="text-[11px] text-slate-400">Lời giải này có dễ hiểu không?</span>
+                              <button
+                                type="button"
+                                onClick={() => handleTutorFeedback(`step_${currentQ.id}`, 'up', stepExplainerResponse)}
+                                aria-label="Đánh giá lời giải dễ hiểu"
+                                className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer transition ${
+                                  tutorRatings[`step_${currentQ.id}`] === 'up'
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                                    : 'border-slate-700 text-slate-300 hover:border-emerald-400'
+                                }`}
+                              >
+                                <ThumbsUp className="w-3 h-3" />
+                                <span>Dễ hiểu</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTutorFeedback(`step_${currentQ.id}`, 'down', stepExplainerResponse)}
+                                aria-label="Đánh giá lời giải chưa dễ hiểu"
+                                className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer transition ${
+                                  tutorRatings[`step_${currentQ.id}`] === 'down'
+                                    ? 'bg-rose-500/25 border-rose-400 text-rose-200'
+                                    : 'border-slate-700 text-slate-300 hover:border-rose-400'
+                                }`}
+                              >
+                                <ThumbsDown className="w-3 h-3" />
+                                <span>Chưa dễ hiểu</span>
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1492,13 +1806,53 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                   )}
 
                   {aiTutorResponse && (
-                    <div className="p-5 rounded-2xl bg-purple-500/10 border border-purple-500/30 space-y-2 animate-in fade-in">
-                      <div className="flex items-center gap-2 text-xs font-bold text-purple-400">
-                        <Brain className="w-4 h-4" />
-                        Trợ Lý AI Phân Tích Phương Pháp & Mẹo Casio:
+                    <div className="p-5 rounded-2xl bg-purple-500/10 border border-purple-500/30 space-y-3 animate-in fade-in">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-bold text-purple-400">
+                          <Brain className="w-4 h-4" />
+                          Trợ Lý AI Phân Tích Phương Pháp &amp; Mẹo Casio:
+                        </div>
+                        {aiTutorRagCount > 0 && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            Đã tham khảo {aiTutorRagCount} nguồn RAG / Golden Context
+                          </span>
+                        )}
                       </div>
                       <div className="text-sm text-slate-200 leading-relaxed">
                         <MathText content={aiTutorResponse} />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-purple-500/20">
+                        <span className="text-[11px] text-slate-400">
+                          {tutorRatings[`tutor_${currentQ.id}`] === 'down'
+                            ? 'Đã ghi nhận! AI sẽ viết lại lời giải Golden Context lúc 2:00 sáng.'
+                            : 'Đánh giá giúp AI tự học tốt hơn:'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleTutorFeedback(`tutor_${currentQ.id}`, 'up', aiTutorResponse)}
+                          aria-label="Đánh giá Gia Sư AI dễ hiểu"
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer transition ${
+                            tutorRatings[`tutor_${currentQ.id}`] === 'up'
+                              ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                              : 'border-slate-700 text-slate-300 hover:border-emerald-400'
+                          }`}
+                        >
+                          <ThumbsUp className="w-3 h-3" />
+                          <span>Dễ hiểu</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTutorFeedback(`tutor_${currentQ.id}`, 'down', aiTutorResponse)}
+                          aria-label="Đánh giá Gia Sư AI chưa dễ hiểu"
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer transition ${
+                            tutorRatings[`tutor_${currentQ.id}`] === 'down'
+                              ? 'bg-rose-500/25 border-rose-400 text-rose-200'
+                              : 'border-slate-700 text-slate-300 hover:border-rose-400'
+                          }`}
+                        >
+                          <ThumbsDown className="w-3 h-3" />
+                          <span>Chưa dễ hiểu</span>
+                        </button>
                       </div>
                     </div>
                   )}

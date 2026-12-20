@@ -121,6 +121,8 @@ export interface TrueFalseUserAnswer {
 
 export interface EssayUserAnswer {
   imageBase64?: string;
+  typedText?: string;
+  gradingStandard?: 'file_key' | 'bo_gddt_sgk';
   aiGraded?: boolean;
   scoreAwarded?: number;
   feedback?: string;
@@ -187,17 +189,17 @@ export interface ExamNotification {
 }
 
 export const STANDARD_SUBJECTS = [
-  'Toán',
-  'Lí',
-  'Hóa',
-  'Sinh',
-  'Sử',
-  'Địa',
-  'Văn',
-  'Anh',
-  'Tin',
-  'Giáo dục kinh tế & pháp luật',
-  'Công nghệ',
+  'Toán Học',
+  'Ngữ Văn',
+  'Tiếng Anh',
+  'Vật Lý',
+  'Hóa Học',
+  'Sinh Học',
+  'Lịch Sử',
+  'Địa Lý',
+  'Tin Học',
+  'GDKT-PL',
+  'Công Nghệ',
 ] as const;
 
 export type StandardSubject = typeof STANDARD_SUBJECTS[number];

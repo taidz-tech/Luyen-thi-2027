@@ -11,6 +11,13 @@ import { MathDiagram } from './MathDiagram';
 import { VietnamBioClock } from './VietnamBioClock';
 import { ExamScheduleSettingsModal } from './ExamScheduleSettingsModal';
 import { EnvConfigModal } from './EnvConfigModal';
+import { AiSelfImprovePanel } from './AiSelfImprovePanel';
+import { ADMIN_SUBJECT_OPTIONS } from '../utils/examSubjectAndEssay';
+import {
+  applyCroppedFiguresToQuestions,
+  extractVisualPagesFromPdfBase64,
+  type VisualExamPage,
+} from '../utils/pdfVisualExtractor';
 import { 
   ShieldCheck, Upload, Sparkles, FileText, CheckCircle2, 
   Trash2, Plus, Brain, AlertTriangle, Eye, Clock, Users, BookOpen, Search, RefreshCw,
@@ -651,12 +658,12 @@ d) Có thể thay mỡ lợn hoặc dầu dừa bằng dầu bôi trơn máy.
 
 Câu 3 (Trả lời ngắn): Đốt cháy hoàn toàn m gam glucose cần vừa đủ 6.72 lít khí O2 (đktc). Giá trị của m bằng bao nhiêu gam?`);
     } else if (type === 'hsg') {
-      setExamTitle('Kỳ Thi Chọn Học Sinh Giỏi Quốc Gia 2027 - Môn Toán (Thang Điểm 20.0 Chuẩn HSG)');
+      setExamTitle('Kỳ Thi Chọn Học Sinh Giỏi Tỉnh / Thành Phố 2027 - Môn Toán (Thang Điểm 20.0 Chuẩn HSG)');
       setSubject('Toán Học HSG');
       setCategory('hsg');
       setExamType('official');
       setTimeMinutes(180);
-      setRawText(`KỲ THI CHỌN HỌC SINH GIỎI QUỐC GIA 2027 - MÔN TOÁN
+      setRawText(`KỲ THI CHỌN HỌC SINH GIỎI TỈNH / THÀNH PHỐ 2027 - MÔN TOÁN
 Thang điểm chuẩn: 20.0 điểm. Thời gian: 180 phút.
 
 Câu 1 (4.0 điểm): Cho dãy số (u_n) xác định bởi u_1 = 1 và u_{n+1} = sqrt(u_n^2 + 1/2^n) với mọi n >= 1. Giới hạn lim_{n -> +infinity} u_n bằng:
@@ -732,6 +739,25 @@ D. I(-1; -2; -3)`);
     const effectiveTime = examType === 'practice' ? null : (Number(timeMinutes) || 90);
     const targetPoints = isVact ? 1200 : (isHsg ? 20.0 : 10.0);
 
+    // Detect & snapshot PDF pages with images/diagrams (or single uploaded exam image) for exact figure cropping
+    let visualPages: VisualExamPage[] = [];
+    if (uploadedFile?.base64) {
+      const lowerName = (uploadedFile.name || '').toLowerCase();
+      if (lowerName.endsWith('.pdf') || uploadedFile.mimeType === 'application/pdf') {
+        visualPages = await extractVisualPagesFromPdfBase64(uploadedFile.base64, 8);
+      } else if (
+        uploadedFile.mimeType?.startsWith('image/') ||
+        ['png', 'jpg', 'jpeg', 'webp'].includes(uploadedFile.extension)
+      ) {
+        visualPages = [
+          {
+            pageNumber: 1,
+            dataUrl: `data:${uploadedFile.mimeType || 'image/jpeg'};base64,${uploadedFile.base64}`,
+          },
+        ];
+      }
+    }
+
     const payloadBody = JSON.stringify({
       rawContent: rawText,
       fileBase64: uploadedFile?.base64,
@@ -746,6 +772,7 @@ D. I(-1; -2; -3)`);
       aiTier,
       aiProvider,
       fastTextMode,
+      visualPages,
     });
 
     try {
@@ -799,17 +826,35 @@ D. I(-1; -2; -3)`);
 
       if (data.success && data.exam) {
         const rawParsed = data.exam;
+        let finalQuestions = rawParsed.questions || [];
+        let croppedFigureCount = 0;
+
+        if (Array.isArray(data.figureRegions) && data.figureRegions.length > 0 && visualPages.length > 0) {
+          const cropped = await applyCroppedFiguresToQuestions(
+            finalQuestions,
+            visualPages,
+            data.figureRegions
+          );
+          finalQuestions = cropped.nextQuestions;
+          croppedFigureCount = cropped.croppedCount;
+        }
+
+        const docxAttachedCount =
+          Number(data.aiTelemetry?.metrics?.attachedQuestionImages || 0) +
+          Number(data.aiTelemetry?.metrics?.attachedPassageImages || 0);
+        const totalPreservedImages = croppedFigureCount + docxAttachedCount;
+
         const completeExam: Exam = {
           id: parsedExamPreview?.id || ('exam-' + Date.now()),
-          title: examTitle || rawParsed.title || (isVact ? 'Đề Thi ĐGNL V-ACT 2027' : (isHsg ? 'Kỳ Thi Chọn Học Sinh Giỏi 2027' : (isPracticeQuiz ? 'Bài Ôn Tập Thường Kỳ 2027' : 'Đề Thi THPTQG 2027'))),
+          title: examTitle || rawParsed.title || (isVact ? 'Đề Thi ĐGNL V-ACT 2027' : (isHsg ? 'Kỳ Thi Chọn Học Sinh Giỏi Tỉnh / Thành Phố 2027' : (isPracticeQuiz ? 'Bài Ôn Tập Thường Kỳ 2027' : 'Đề Thi THPTQG 2027'))),
           category,
           subject: subject || rawParsed.subject || (isVact ? 'ĐGNL V-ACT ĐHQG' : (isHsg ? 'Toán Học HSG' : 'Toán Học')),
           examType,
           timeMinutes: effectiveTime,
           totalPoints: rawParsed.totalPoints || targetPoints,
-          totalQuestionsCount: rawParsed.questions?.length || (isVact ? 120 : 6),
-          description: rawParsed.description || (isVact ? 'Kỳ thi ĐGNL V-ACT 2027 chuẩn 1200 điểm.' : (isHsg ? 'Kỳ thi Học Sinh Giỏi thang điểm 20.0 chuẩn Olympic.' : 'Đề thi đã được AI rà soát và chuẩn hóa LaTeX 100%.')),
-          questions: rawParsed.questions || [],
+          totalQuestionsCount: finalQuestions.length || (isVact ? 120 : 6),
+          description: rawParsed.description || (isVact ? 'Kỳ thi ĐGNL V-ACT 2027 chuẩn 1200 điểm.' : (isHsg ? 'Kỳ thi Học Sinh Giỏi cấp Tỉnh / Thành Phố thang điểm 20.0.' : 'Đề thi đã được AI rà soát và chuẩn hóa LaTeX 100%.')),
+          questions: finalQuestions,
           createdBy: currentUser.email,
           createdAt: parsedExamPreview?.createdAt || Date.now(),
           updatedAt: Date.now(),
@@ -829,8 +874,11 @@ D. I(-1; -2; -3)`);
             : detectedSourceCount > 0
             ? ` (đối chiếu file gốc: ${completeExam.questions.length}/${detectedSourceCount} câu)`
             : '';
+        const imageBadge = totalPreservedImages > 0
+          ? ` • Đã giữ nguyên ${totalPreservedImages} hình ảnh minh họa từ file gốc`
+          : '';
         setAiSuccessMsg(
-          `Xử lý thành công ${completeExam.questions.length} câu hỏi${countBadge} • ${usedProvider} (${aiTier.toUpperCase()})! ${answerModeMsg}, chuẩn hóa sạch 100% công thức LaTeX.`
+          `Xử lý thành công ${completeExam.questions.length} câu hỏi${countBadge}${imageBadge} • ${usedProvider} (${aiTier.toUpperCase()})! ${answerModeMsg}, chuẩn hóa sạch 100% công thức LaTeX.`
         );
       } else {
         const detailSuffix = data.details ? ` (${String(data.details).slice(0, 160)})` : '';
@@ -1307,7 +1355,7 @@ D. I(-1; -2; -3)`);
             }`}
           >
             <BarChart3 className="w-4 h-4" />
-            <span>Sức Khỏe Đề & Lớp Học</span>
+            <span>AI Tự Học &amp; Sức Khỏe Đề</span>
           </button>
         </div>
       </div>
@@ -1377,13 +1425,14 @@ D. I(-1; -2; -3)`);
                   onChange={(e) => setSubject(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
                 >
-                  <option value="ĐGNL V-ACT ĐHQG">ĐGNL V-ACT ĐHQG (120 câu - 1200 điểm)</option>
-                  <option value="Toán Học">Toán Học (THPTQG 2027)</option>
-                  <option value="Vật Lí">Vật Lí (THPTQG 2027)</option>
-                  <option value="Hóa Học">Hóa Học (THPTQG 2027)</option>
-                  <option value="Sinh Học">Sinh Học (THPTQG 2027)</option>
-                  <option value="Ngữ Văn">Ngữ Văn (Tự luận & Đọc hiểu)</option>
-                  <option value="Tiếng Anh">Tiếng Anh (THPTQG 2027)</option>
+                  {ADMIN_SUBJECT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {!ADMIN_SUBJECT_OPTIONS.some((o) => o.value === subject) && (
+                    <option value={subject}>{subject}</option>
+                  )}
                 </select>
               </div>
 
@@ -1435,7 +1484,7 @@ D. I(-1; -2; -3)`);
                         : 'bg-slate-950 border-slate-700 text-slate-400'
                     }`}
                   >
-                    Học Sinh Giỏi (20đ)
+                    HSG Tỉnh / TP (20đ)
                   </button>
                   <button
                     type="button"
@@ -2816,7 +2865,7 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
         </div>
       )}
 
-      {/* TAB 5: Sức Khỏe Đề Thi & Báo Cáo Sư Phạm Lớp Học (Analytics Dashboard) */}
+      {/* TAB 5: AI Tự Cập Nhật Hàng Ngày (2:00 AM Cron + RAG) & Sức Khỏe Đề Thi */}
       {activeTab === 'analytics' && (() => {
         // Calculate Exam Statistics
         const examStats = exams.map((ex) => {
@@ -2905,6 +2954,9 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
 
         return (
           <div className="space-y-6 animate-in fade-in">
+            {/* Daily 2:00 AM Self-Improving AI Pipeline & Vector RAG Panel */}
+            <AiSelfImprovePanel />
+
             {/* Top Metric Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-5 rounded-3xl bg-slate-900/90 border border-slate-800 space-y-2">

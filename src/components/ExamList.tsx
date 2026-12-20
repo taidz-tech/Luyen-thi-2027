@@ -5,6 +5,7 @@ import {
   ArrowRight, Brain, FileText, Check, ChevronRight, Bell, Mail, Eye, Target, CalendarCheck 
 } from 'lucide-react';
 import { VietnamBioClock } from './VietnamBioClock';
+import { formatHsgLabel, matchesSubjectFilter } from '../utils/examSubjectAndEssay';
 
 interface ExamListProps {
   exams: Exam[];
@@ -41,38 +42,11 @@ export const ExamList: React.FC<ExamListProps> = ({
     if (categoryFilter !== 'all' && e.category !== categoryFilter) return false;
     if (typeFilter !== 'all' && e.examType !== typeFilter) return false;
 
-    // Filter by subject if specified
+    // Filter by subject cleanly across legacy & standardized subject names (including Lịch Sử, Địa Lý, Tin Học, GDKT-PL)
     if (subjectFilter !== 'all') {
-      const normFilter = subjectFilter.toLowerCase();
-      const normSubj = (e.subject || '').toLowerCase();
-      const normTitle = (e.title || '').toLowerCase();
-
-      let isSubjectMatch = normSubj.includes(normFilter) || normTitle.includes(normFilter);
-
-      if (normFilter === 'toán') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('toán') || normSubj.includes('toan');
-      } else if (normFilter === 'lí') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('vật lí') || normSubj.includes('vật lý') || normSubj.includes('lí');
-      } else if (normFilter === 'hóa') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('hóa') || normSubj.includes('hoa');
-      } else if (normFilter === 'sinh') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('sinh');
-      } else if (normFilter === 'sử') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('sử') || normSubj.includes('lịch sử');
-      } else if (normFilter === 'địa') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('địa');
-      } else if (normFilter === 'văn') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('văn') || normSubj.includes('ngữ văn');
-      } else if (normFilter === 'anh') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('anh') || normSubj.includes('tiếng anh') || normSubj.includes('english');
-      } else if (normFilter === 'tin') {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('tin') || normSubj.includes('tin học');
-      } else if (normFilter.includes('kinh tế')) {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('kinh tế') || normSubj.includes('pháp luật');
-      } else if (normFilter.includes('công nghệ')) {
-        isSubjectMatch = isSubjectMatch || normSubj.includes('công nghệ');
-      }
-
+      const isSubjectMatch =
+        matchesSubjectFilter(e.subject, subjectFilter) ||
+        matchesSubjectFilter(e.title, subjectFilter);
       if (!isSubjectMatch) return false;
     }
 
@@ -255,7 +229,7 @@ export const ExamList: React.FC<ExamListProps> = ({
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
               categoryFilter === 'thptqg'
                 ? 'bg-amber-500 text-slate-950 font-bold shadow'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
             THPTQG (Thang 10)
@@ -265,7 +239,7 @@ export const ExamList: React.FC<ExamListProps> = ({
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
               categoryFilter === 'vact'
                 ? 'bg-sky-500 text-slate-950 font-bold shadow'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
             ĐGNL V-ACT (1200đ)
@@ -275,17 +249,17 @@ export const ExamList: React.FC<ExamListProps> = ({
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
               categoryFilter === 'hsg'
                 ? 'bg-rose-500 text-white font-bold shadow'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Học Sinh Giỏi (Thang 20)
+            HSG Tỉnh / TP (Thang 20)
           </button>
           <button
             onClick={() => setCategoryFilter('practice_quiz')}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
               categoryFilter === 'practice_quiz'
                 ? 'bg-emerald-500 text-slate-950 font-bold shadow'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
             Bài Ôn Tập (Chia Đều 10đ)
@@ -294,21 +268,21 @@ export const ExamList: React.FC<ExamListProps> = ({
 
         {/* Right side: Subject Selector & Search Input */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          {/* Chọn môn ôn luyện & thi (kế bên ô tìm kiếm theo yêu cầu) */}
-          <div className="flex items-center gap-1.5 bg-slate-950/70 border border-slate-700/80 rounded-xl px-2.5 py-1">
-            <span className="text-[11px] font-semibold text-amber-400 whitespace-nowrap">
+          {/* Chọn môn ôn luyện & thi */}
+          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700/80 rounded-xl px-2.5 py-1">
+            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
               Môn thi:
             </span>
             <select
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
-              className="bg-transparent text-xs text-slate-200 focus:outline-none cursor-pointer py-1 pr-1"
+              className="bg-transparent text-xs text-slate-900 dark:text-slate-200 focus:outline-none cursor-pointer py-1 pr-1"
             >
-              <option value="all" className="bg-slate-900 text-slate-200">
+              <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-200">
                 Tất Cả Các Môn
               </option>
               {STANDARD_SUBJECTS.map((subj) => (
-                <option key={subj} value={subj} className="bg-slate-900 text-slate-200">
+                <option key={subj} value={subj} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-200">
                   {subj}
                 </option>
               ))}
@@ -323,7 +297,7 @@ export const ExamList: React.FC<ExamListProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm kiếm đề thi 2027..."
-              className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-950/70 border border-slate-700/80 text-slate-200 placeholder-slate-500 text-xs focus:outline-none focus:border-amber-400 transition-all"
+              className="w-full pl-9 pr-4 py-2 rounded-xl bg-white dark:bg-slate-950/70 border border-slate-300 dark:border-slate-700/80 text-slate-900 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 text-xs focus:outline-none focus:border-amber-500 dark:focus:border-amber-400 transition-all"
             />
           </div>
         </div>
@@ -339,7 +313,7 @@ export const ExamList: React.FC<ExamListProps> = ({
           return (
             <div
               key={exam.id}
-              className="group relative flex flex-col justify-between rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-amber-500/50 p-5 transition-all duration-300 hover:shadow-xl hover:shadow-amber-500/10 hover:-translate-y-1"
+              className="group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 hover:border-amber-500/50 p-5 transition-all duration-300 shadow-sm hover:shadow-xl hover:shadow-amber-500/10 hover:-translate-y-1"
             >
               <div>
                 {/* Header tags */}
@@ -348,17 +322,17 @@ export const ExamList: React.FC<ExamListProps> = ({
                     {/* Category badge */}
                     <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider ${
                       isVact
-                        ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30'
                         : exam.category === 'hsg'
-                        ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
                         : exam.category === 'practice_quiz'
-                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
                     }`}>
                       {isVact
                         ? 'ĐGNL V-ACT 2027'
                         : exam.category === 'hsg'
-                        ? 'Kỳ Thi HSG'
+                        ? 'HSG Tỉnh / TP'
                         : exam.category === 'practice_quiz'
                         ? 'Bài Ôn Tập'
                         : 'THPTQG 2027'}
@@ -366,25 +340,25 @@ export const ExamList: React.FC<ExamListProps> = ({
 
                     {/* Ô Tiêu Đề Môn Học (Riêng V-ACT là toàn diện không cần) */}
                     {!isVact && (
-                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 shadow-sm flex items-center gap-1">
-                        <span className="text-indigo-400/80 font-normal">Môn:</span> {exam.subject || 'Toán'}
+                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold tracking-wider bg-indigo-500/15 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 dark:border-indigo-500/40 shadow-sm flex items-center gap-1">
+                        <span className="text-indigo-500 dark:text-indigo-400/80 font-normal">Môn:</span> {exam.subject || 'Toán Học'}
                       </span>
                     )}
                   </div>
 
                   <span className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
                     isOfficial
-                      ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                   }`}>
                     {isOfficial ? (
                       <>
-                        <Flame className="w-3 h-3 text-rose-400" />
+                        <Flame className="w-3 h-3 text-rose-500 dark:text-rose-400" />
                         Kỳ Thi Có Thời Gian
                       </>
                     ) : (
                       <>
-                        <BookOpen className="w-3 h-3 text-emerald-400" />
+                        <BookOpen className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                         Ôn Tập Vô Thời Hạn
                       </>
                     )}
@@ -392,13 +366,13 @@ export const ExamList: React.FC<ExamListProps> = ({
                 </div>
 
                 {/* Title */}
-                <h3 className="text-base sm:text-lg font-bold text-slate-100 group-hover:text-amber-300 transition-colors line-clamp-2 mb-2">
-                  {exam.title}
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 group-hover:text-amber-600 dark:group-hover:text-amber-300 transition-colors line-clamp-2 mb-2">
+                  {formatHsgLabel(exam.title)}
                 </h3>
 
                 {/* Description */}
-                <p className="text-xs text-slate-400 line-clamp-2 mb-4 leading-relaxed">
-                  {exam.description}
+                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 mb-4 leading-relaxed">
+                  {formatHsgLabel(exam.description)}
                 </p>
 
                 {/* Question types chips */}
