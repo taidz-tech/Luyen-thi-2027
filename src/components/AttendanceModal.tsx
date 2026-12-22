@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
-import { User, DailyAttendanceRecord } from '../types';
+import React, { useEffect, useState } from 'react';
+import { User } from '../types';
 import { StorageService } from '../services/storage';
-import { 
-  Calendar, CheckCircle2, AlertCircle, Flame, Send, 
-  Users, Clock, Trophy, Award, X, Sparkles, Bell, ArrowRight
+import { CloudSyncService } from '../services/cloudSync';
+import {
+  Calendar, CheckCircle2, AlertCircle, Flame, Send,
+  X, RefreshCw, Activity, ArrowRight
 } from 'lucide-react';
 
 interface AttendanceModalProps {
@@ -22,19 +23,50 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [reminderSuccessMsg, setReminderSuccessMsg] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  useEffect(() => {
+    const bump = () => setRefreshTick((t) => t + 1);
+    window.addEventListener('vact_attendance_updated', bump);
+    window.addEventListener('vact_exams_updated', bump);
+    return () => {
+      window.removeEventListener('vact_attendance_updated', bump);
+      window.removeEventListener('vact_exams_updated', bump);
+    };
+  }, []);
+
+  const handleRefreshCloud = async () => {
+    if (!isAdmin || isSyncing) return;
+    setIsSyncing(true);
+    try {
+      const [cloudAtts, cloudAttRecords] = await Promise.all([
+        CloudSyncService.fetchAllAttemptsForAdmin(),
+        CloudSyncService.fetchAttendanceForAdmin(selectedDate),
+      ]);
+      if (cloudAtts.length > 0) StorageService.mergeCloudAttempts(cloudAtts);
+      if (cloudAttRecords.length > 0) StorageService.mergeCloudAttendance(cloudAttRecords);
+      setRefreshTick((t) => t + 1);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   // Candidate Data
   const streak = StorageService.getUserAttendanceStreak(currentUser.id);
   const candidateHistory = StorageService.getUserAttendanceHistory(currentUser.id);
   const todayRecord = candidateHistory.find((r) => r.date === todayStr);
 
-  // Admin Data: All registered real users and their attendance on selectedDate
-  const allUsersAttendance = StorageService.getAllUsersAttendance(selectedDate);
+  // Admin Data: Unified attendance reconciled across users + daily presence + ALL local/cloud attempts
+  void refreshTick;
+  const allUsersAttendance = StorageService.getUnifiedAttendanceRows(selectedDate);
+  const completedCount = allUsersAttendance.filter((u) => u.status === 'completed').length;
+  const activeOnlyCount = allUsersAttendance.filter((u) => u.status === 'active').length;
   const attendedCount = allUsersAttendance.filter((u) => u.attended).length;
   const totalStudents = allUsersAttendance.length;
   const attendancePercent = totalStudents > 0 ? Math.round((attendedCount / totalStudents) * 100) : 0;
   const totalExamsToday = allUsersAttendance.reduce(
-    (acc, u) => acc + (u.record?.examsCompletedCount || 0),
+    (acc, u) => acc + u.examsCompletedCount,
     0
   );
 
@@ -93,13 +125,13 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
               {/* Top Overview Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">
-                  <div className="text-xs text-slate-400">Sĩ Số Đã Điểm Danh:</div>
+                  <div className="text-xs text-slate-400">Sĩ Số Có Mặt / Đã Điểm Danh:</div>
                   <div className="text-2xl font-black text-amber-400">
                     {attendedCount} / {totalStudents}
                     <span className="text-xs text-slate-500 font-normal"> thí sinh ({attendancePercent}%)</span>
                   </div>
                   <div className="text-[11px] text-emerald-400">
-                    ✓ Đã làm ít nhất 1 đề trong ngày
+                    ✓ {completedCount} đã nộp bài • {activeOnlyCount} đang học
                   </div>
                 </div>
 
@@ -129,13 +161,24 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
 
               {/* Table of All Students */}
               <div className="rounded-2xl border border-slate-800 overflow-hidden bg-slate-950 shadow-xl">
-                <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+                <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-white uppercase tracking-wider">
                     Danh Sách Thí Sinh & Trạng Thái Học Tập ({allUsersAttendance.length} thí sinh)
                   </span>
-                  <span className="text-xs text-slate-400">
-                    Ngày: <strong className="text-amber-400">{selectedDate}</strong>
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshCloud()}
+                      disabled={isSyncing}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold border border-slate-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                      Đồng bộ mới nhất
+                    </button>
+                    <span className="text-xs text-slate-400">
+                      Ngày: <strong className="text-amber-400">{selectedDate}</strong>
+                    </span>
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -158,32 +201,42 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
                           </td>
                         </tr>
                       ) : (
-                        allUsersAttendance.map(({ user, record, attended }) => (
+                        allUsersAttendance.map(({ user, status, attended, examsCompletedCount, examTitles, lastActiveAt }) => (
                         <tr key={user.id} className="hover:bg-slate-900/40 transition">
                           <td className="p-3.5 font-bold text-slate-200">
                             <div>{user.name}</div>
-                            <div className="text-[10px] text-slate-500 font-normal">{user.email}</div>
+                            <div className="text-[10px] text-slate-500 font-normal">
+                              {user.email || 'Đồng bộ từ thiết bị khác'}
+                              {lastActiveAt
+                                ? ` • Hoạt động ${new Date(lastActiveAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`
+                                : ''}
+                            </div>
                           </td>
                           <td className="p-3.5 text-slate-300">{user.school}</td>
                           <td className="p-3.5 text-center">
-                            {attended ? (
+                            {status === 'completed' ? (
                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-[11px] border border-emerald-500/40">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 Đã Điểm Danh
                               </span>
+                            ) : status === 'active' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 font-bold text-[11px] border border-sky-500/40">
+                                <Activity className="w-3.5 h-3.5" />
+                                Đang Học / Đã Vào
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 font-bold text-[11px] border border-rose-500/40">
                                 <AlertCircle className="w-3.5 h-3.5" />
-                                Chưa Làm Bài
+                                Vắng / Chưa Vào
                               </span>
                             )}
                           </td>
                           <td className="p-3.5 text-center font-mono font-bold text-amber-400">
-                            {record?.examsCompletedCount || 0} bài
+                            {examsCompletedCount} bài
                           </td>
-                          <td className="p-3.5 text-slate-400 max-w-xs truncate text-[11px]">
-                            {record?.examTitles && record.examTitles.length > 0 ? (
-                              record.examTitles.join(', ')
+                          <td className="p-3.5 text-slate-400 max-w-xs truncate text-[11px]" title={examTitles.join(', ')}>
+                            {examTitles.length > 0 ? (
+                              examTitles.join(', ')
                             ) : (
                               <span className="text-slate-600 italic">Chưa có đề nào</span>
                             )}

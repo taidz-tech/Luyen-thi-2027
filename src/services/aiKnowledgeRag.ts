@@ -29,11 +29,21 @@ export interface PipelineRunLog {
   summary: string;
 }
 
+export interface MoetLiteratureRubricState {
+  updatedAt: number;
+  academicYear: string;
+  nlxhUpdateNote: string;
+  nlvhUpdateNote: string;
+  sources: Array<{ title?: string; url: string }>;
+  isLiveWebGrounded: boolean;
+}
+
 interface VectorStoreData {
   knowledgeBase: KnowledgeChunkRecord[];
   attemptStats: Record<string, QuestionAttemptStat>;
   tutorFeedback: TutorFeedbackRecord[];
   runHistory: PipelineRunLog[];
+  moetRubric?: MoetLiteratureRubricState;
   catalogCache: {
     documents: Array<{ id: string; title: string; subject: string; content: string; updatedAt?: number }>;
     exams: Array<{
@@ -75,6 +85,7 @@ function readStore(): VectorStoreData {
         attemptStats: parsed.attemptStats && typeof parsed.attemptStats === 'object' ? parsed.attemptStats : {},
         tutorFeedback: Array.isArray(parsed.tutorFeedback) ? parsed.tutorFeedback : [],
         runHistory: Array.isArray(parsed.runHistory) ? parsed.runHistory : [],
+        moetRubric: parsed.moetRubric && typeof parsed.moetRubric === 'object' ? parsed.moetRubric : undefined,
         catalogCache: {
           documents: Array.isArray(parsed?.catalogCache?.documents) ? parsed.catalogCache.documents : [],
           exams: Array.isArray(parsed?.catalogCache?.exams) ? parsed.catalogCache.exams : [],
@@ -616,6 +627,9 @@ ${prevExpl || '(Chưa có lời giải chi tiết)'}`,
   }
 
   const now = Date.now();
+  // Also refresh live MOET / GD&ĐT literature grading rubric during daily 2:00 AM run
+  await refreshMoetRubricFromWeb(params.getGeminiClient, false).catch(() => {});
+
   const vnDateStr = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Ho_Chi_Minh',
     year: 'numeric',
@@ -633,7 +647,7 @@ ${prevExpl || '(Chưa có lời giải chi tiết)'}`,
     difficultiesCalibrated,
     usedLiveEmbeddings,
     ranAt: now,
-    summary: `Nạp ${ingestedChunks} đoạn tri thức (${rssItemsFetched} tin RSS), tạo ${goldenContextsCreated} Golden Context chuẩn, hiệu chỉnh độ khó ${difficultiesCalibrated} câu hỏi.`,
+    summary: `Nạp ${ingestedChunks} đoạn tri thức (${rssItemsFetched} tin RSS), tạo ${goldenContextsCreated} Golden Context chuẩn, hiệu chỉnh độ khó ${difficultiesCalibrated} câu hỏi & cập nhật quy cách chấm Ngữ Văn Bộ GD&ĐT.`,
   };
 
   finalStore.runHistory.unshift(runLog);
@@ -642,6 +656,110 @@ ${prevExpl || '(Chưa có lời giải chi tiết)'}`,
   }
   writeStore(finalStore);
   return runLog;
+}
+
+const DEFAULT_MOET_RUBRIC: MoetLiteratureRubricState = {
+  updatedAt: 0,
+  academicYear: '2026-2027 (GDPT 2018)',
+  nlxhUpdateNote:
+    'Áp dụng quy cách chấm thi tốt nghiệp THPT mới của Bộ GD&ĐT (GDPT 2018): đoạn văn/bài văn NLXH đánh giá theo đúng vấn đề & lập trường rõ ràng, cấu trúc mạch lạc, lập luận bám sát thực tế có phản biện, dẫn chứng xã hội cập nhật có kiểm chứng, ngôn ngữ chuẩn xác & sáng tạo.',
+  nlvhUpdateNote:
+    'Áp dụng hướng dẫn chấm mở của Bộ GD&ĐT (GDPT 2018) đối với ngữ liệu ngoài sách giáo khoa: khuyến khích cảm nhận đa chiều, lập luận thuyết phục gắn với đặc trưng thể loại (thơ, truyện, kịch, kí, nghị luận) và phong cách sáng tạo cá nhân.',
+  sources: [],
+  isLiveWebGrounded: false,
+};
+
+export function getMoetRubricStatus(): MoetLiteratureRubricState {
+  const store = readStore();
+  return store.moetRubric || { ...DEFAULT_MOET_RUBRIC };
+}
+
+/**
+ * Queries Google Search grounding via Gemini Interactions API to keep MOET/GD&ĐT
+ * Ngữ Văn NLXH & NLVH grading criteria synchronized with the latest official guidance.
+ */
+export async function refreshMoetRubricFromWeb(
+  getGeminiClient: () => GoogleGenAI,
+  force = false
+): Promise<MoetLiteratureRubricState> {
+  const store = readStore();
+  const existing = store.moetRubric;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  if (!force && existing && existing.updatedAt > 0 && Date.now() - existing.updatedAt < ONE_DAY_MS) {
+    return existing;
+  }
+
+  const now = Date.now();
+  const curYear = new Date(now).getFullYear();
+  const academicYear = `${curYear}-${curYear + 1} (GDPT 2018)`;
+
+  if (!process.env.GEMINI_API_KEY || !process.env.GEMINI_API_KEY.trim()) {
+    const fallback: MoetLiteratureRubricState = {
+      ...(existing || DEFAULT_MOET_RUBRIC),
+      updatedAt: now,
+      academicYear,
+    };
+    store.moetRubric = fallback;
+    writeStore(store);
+    return fallback;
+  }
+
+  try {
+    const ai = getGeminiClient();
+    const interaction: any = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Tìm thông tin mới nhất đến năm ${curYear} về quy cách chấm điểm và barem thi Tốt nghiệp THPT môn Ngữ Văn của Bộ Giáo dục và Đào tạo Việt Nam theo chương trình GDPT 2018 (bao gồm phần Nghị luận xã hội và Nghị luận văn học, cách chấm mở, phân bổ điểm cấu trúc/xác định vấn đề/triển khai/chính tả/sáng tạo). Tóm tắt ngắn gọn thành 2 phần rõ ràng:
+1. NLXH: (tối đa 4 câu súc tích)
+2. NLVH: (tối đa 4 câu súc tích)`,
+      tools: [{ type: 'google_search' }],
+      store: false,
+    });
+
+    const outText = String(interaction?.output_text || '').trim();
+    const sources: Array<{ title?: string; url: string }> = [];
+    for (const step of interaction?.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url) {
+                sources.push({ url: String(ann.url), title: ann.title ? String(ann.title) : undefined });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const nlxhMatch = outText.match(/1\.\s*NLXH\s*:([\s\S]*?)(?=2\.\s*NLVH\s*:|$)/i);
+    const nlvhMatch = outText.match(/2\.\s*NLVH\s*:([\s\S]*)$/i);
+
+    const updated: MoetLiteratureRubricState = {
+      updatedAt: now,
+      academicYear,
+      nlxhUpdateNote: (nlxhMatch?.[1] || outText || DEFAULT_MOET_RUBRIC.nlxhUpdateNote).trim().slice(0, 1200),
+      nlvhUpdateNote: (nlvhMatch?.[1] || outText || DEFAULT_MOET_RUBRIC.nlvhUpdateNote).trim().slice(0, 1200),
+      sources: sources.slice(0, 6),
+      isLiveWebGrounded: sources.length > 0 || outText.length > 60,
+    };
+
+    const nextStore = readStore();
+    nextStore.moetRubric = updated;
+    writeStore(nextStore);
+    return updated;
+  } catch (err: any) {
+    console.warn('[MOET Rubric Refresh] Web grounding notice:', err?.message || err);
+    const fallback: MoetLiteratureRubricState = {
+      ...(existing || DEFAULT_MOET_RUBRIC),
+      updatedAt: now,
+      academicYear,
+    };
+    const nextStore = readStore();
+    nextStore.moetRubric = fallback;
+    writeStore(nextStore);
+    return fallback;
+  }
 }
 
 let cronIntervalStarted = false;

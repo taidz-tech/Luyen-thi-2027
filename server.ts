@@ -22,15 +22,26 @@ import {
 } from './src/utils/examContentUtils.ts';
 import { attachImagesByTokenDeterministically } from './src/utils/examImageTokens.ts';
 import {
+  getMoetRubricStatus,
   getSelfImproveStatus,
   ingestDocumentOrTextToRag,
   recordAttemptTelemetry,
   recordTutorFeedback,
+  refreshMoetRubricFromWeb,
   retrieveKnowledgeContext,
   runDailySelfImprovementPipeline,
   startDaily2AmAiScheduler,
   syncCatalogSnapshot,
 } from './src/services/aiKnowledgeRag.ts';
+import {
+  buildEssayRubricPromptInstruction,
+  classifyEssayTaskType,
+  computeScaledCriterionPoints,
+  detectNlvhPromptGenre,
+  getEssayTaskBadgeLabel,
+  getNlvhGenreCriteria,
+  MOET_NLXH_CORE_CRITERIA,
+} from './src/utils/essayRubricUtils.ts';
 
 dotenv.config();
 
@@ -1708,7 +1719,10 @@ app.post('/api/admin/test-ai', async (req, res) => {
   }
 });
 
-// Endpoint: AI Grade essay via typed text and/or handwritten image upload (Dual rubric: File Key vs Bộ GD&ĐT & SGK mới)
+// Endpoint: AI Grade essay via typed text and/or handwritten image upload
+// - Ngữ Văn NLXH: 5 core criteria from MOET/educator specification
+// - Ngữ Văn NLVH: genre-adaptive rubric synced with latest real-time MOET GDPT 2018 guidance
+// - Other subjects: flexible grading (đủ ý, hợp lí, hợp tình huống, đúng bản chất)
 app.post('/api/gemini/grade-essay', async (req, res) => {
   try {
     const {
@@ -1742,8 +1756,26 @@ app.post('/api/gemini/grade-essay', async (req, res) => {
       (explanation && String(explanation).trim().length > 15)
     );
     const gradingStandard: 'file_key' | 'bo_gddt_sgk' = hasSourceKey || hasSourceRubric ? 'file_key' : 'bo_gddt_sgk';
-    const isReadingSection = /đọc\s*hiểu/i.test(`${section || ''} ${questionPrompt || ''}`);
-    const isLiterature = /văn|ngữ văn/i.test(subject || '');
+
+    const essayCategory = classifyEssayTaskType({ subject, section, prompt: questionPrompt });
+    const nlvhGenre = essayCategory === 'lit_nlvh' ? detectNlvhPromptGenre(questionPrompt, section) : undefined;
+    const rubricBadge = getEssayTaskBadgeLabel(essayCategory, nlvhGenre);
+
+    // Fetch live MOET / GD&ĐT literature rubric (auto-refreshes if stale > 24h)
+    let liveMoetState = getMoetRubricStatus();
+    if (essayCategory !== 'other_subject_flexible') {
+      const stale = !liveMoetState.updatedAt || Date.now() - liveMoetState.updatedAt > 24 * 60 * 60 * 1000;
+      if (stale) {
+        liveMoetState = await refreshMoetRubricFromWeb(getGeminiClient, false).catch(() => liveMoetState);
+      }
+    }
+
+    const liveNote =
+      essayCategory === 'lit_nlxh'
+        ? liveMoetState.nlxhUpdateNote
+        : essayCategory === 'lit_nlvh' || essayCategory === 'lit_reading'
+        ? liveMoetState.nlvhUpdateNote
+        : undefined;
 
     const rag = await retrieveKnowledgeContext(
       {
@@ -1755,34 +1787,39 @@ app.post('/api/gemini/grade-essay', async (req, res) => {
       getGeminiClient
     ).catch(() => ({ formattedContext: '', matches: [] }));
 
-    const standardInstruction =
-      gradingStandard === 'file_key'
-        ? `ƯU TIÊN CHẤM THEO ĐÁP ÁN / BAREM GỐC CỦA ĐỀ THI ĐÃ TẢI LÊN (hoặc lời giải AI đi kèm). Đối chiếu mức độ tương đồng về ý, luận điểm, lập luận, bước biến đổi và kết luận của thí sinh với đáp án gốc & barem.`
-        : `Đề gốc không kèm đáp án sẵn -> BẮT BUỘC CHẤM CHÍNH XÁC THEO NỘI DUNG SGK CHƯƠNG TRÌNH GDPT MỚI (2018) VÀ PAREM CHẤM ĐIỂM CHUẨN CỦA BỘ GIÁO DỤC & ĐÀO TẠO đối với môn ${subject || 'học này'}.`;
+    const rubricGuidance = buildEssayRubricPromptInstruction({
+      category: essayCategory,
+      nlvhGenre,
+      maxPoints: resolvedMax,
+      subject,
+      hasSourceKey: hasSourceKey || hasSourceRubric,
+      liveMoetRubricNote: liveNote,
+    });
 
-    const litGuidance = isLiterature
-      ? isReadingSection
-        ? 'Đây là phần ĐỌC HIỂU NGỮ VĂN: Chấm theo parem cấu trúc từng ý ngắn gọn, chính xác từ khóa và yêu cầu đề bài.'
-        : 'Đây là phần LÀM VĂN (NGHỊ LUẬN): Chấm đầy đủ các tiêu chí của Bộ GD&ĐT (a. Đảm bảo cấu trúc bài văn/đoạn văn; b. Xác định đúng vấn đề nghị luận; c. Triển khai luận điểm, lí lẽ, dẫn chứng thuyết phục; d. Chính tả, ngữ pháp; e. Sáng tạo, diễn đạt giàu cảm xúc).'
-      : '';
+    const expectedCriteriaTemplate =
+      essayCategory === 'lit_nlxh'
+        ? computeScaledCriterionPoints(resolvedMax, MOET_NLXH_CORE_CRITERIA)
+        : essayCategory === 'lit_nlvh'
+        ? computeScaledCriterionPoints(resolvedMax, getNlvhGenreCriteria(nlvhGenre || 'general_nlvh'))
+        : null;
 
     const systemInstruction = `
 Bạn là giám khảo chấm thi tốt nghiệp THPT Quốc Gia 2027, HSG Tỉnh/TP và ĐGNL V-ACT chuẩn Bộ GD&ĐT & ĐHQG.
-${standardInstruction}
-${litGuidance}
+${rubricGuidance}
 
 Nhiệm vụ của bạn:
 1. Nếu có ảnh chụp bài viết tay -> Đọc OCR chính xác tuyệt đối chữ viết tay / công thức toán học. Nếu có bài gõ chữ -> Đọc toàn bộ văn bản thí sinh nhập. (Nếu có cả hai -> Kết hợp cả hai).
 2. Chấm điểm công bằng, chuẩn xác, khách quan theo thang điểm tối đa ${resolvedMax} điểm.
 3. Trả về nhận xét chi tiết theo từng ý/tiêu chí barem, chỉ rõ ưu điểm và chỗ còn thiếu sót / lỗi diễn đạt / lỗi chính tả để thí sinh tiến bộ.
+4. Đối với NLXH, đánh giá rõ: lập trường cá nhân, bố cục 3 phần (hoặc đoạn văn theo yêu cầu), lập luận nguyên nhân–hệ quả–giải pháp–phản biện, dẫn chứng thực tế cập nhật đáng tin cậy (nhắc nhở nếu lạm dụng dẫn chứng văn học hoặc sáo mòn), chính tả/ngữ pháp/sáng tạo.
 
 Trả về DUY NHẤT JSON hợp lệ:
 {
   "transcribedText": "Nội dung bài làm nhận dạng được (hoặc bài gõ chữ đã chuẩn hóa)",
   "gradingStandard": "${gradingStandard}",
-  "scoreAwarded": 1.75,
+  "scoreAwarded": ${Number((resolvedMax * 0.85).toFixed(2))},
   "maxPoints": ${resolvedMax},
-  "feedbackSummary": "Nhận xét tổng quát kết quả bài làm và mức độ bám sát đáp án/parem",
+  "feedbackSummary": "Nhận xét tổng quát kết quả bài làm và mức độ bám sát tiêu chí chấm",
   "stepScores": [
     {
       "step": "Tên bước hoặc tiêu chí trong barem",
@@ -1811,6 +1848,7 @@ Trả về DUY NHẤT JSON hợp lệ:
       text: `Môn học: ${subject || 'Tổng hợp'}
 Đề thi: ${examTitle || 'Bài thi tự luận'}
 Phần: ${section || 'Tự luận'}
+Phân loại chấm: ${rubricBadge}
 Đề bài câu hỏi:
 ${questionPrompt}
 
@@ -1818,7 +1856,8 @@ ${hasTyped ? `BÀI LÀM GÕ CHỮ CỦA THÍ SINH:\n${cleanTyped}\n` : ''}
 ${hasImage ? '(Có đính kèm ảnh chụp bài làm viết tay của thí sinh)\n' : ''}
 ${sampleSolution ? `ĐÁP ÁN / BÀI GIẢI MẪU GỐC:\n${sampleSolution}\n` : ''}
 ${explanation ? `LỜI GIẢI THAM KHẢO:\n${explanation}\n` : ''}
-${hasSourceRubric ? `BAREM CHẤM ĐIỂM (RUBRIC):\n${JSON.stringify(rubric, null, 2)}\n` : 'Không có barem chi tiết kèm theo — hãy tự phân bổ barem chuẩn Bộ GD&ĐT & SGK mới.\n'}
+${hasSourceRubric ? `BAREM GỐC TỪ FILE ĐỀ (RUBRIC):\n${JSON.stringify(rubric, null, 2)}\n` : ''}
+${expectedCriteriaTemplate ? `KHUNG TIÊU CHÍ CHUẨN BỘ GD&ĐT BẮT BUỘC PHẢI TRẢ VỀ TRONG "stepScores":\n${JSON.stringify(expectedCriteriaTemplate, null, 2)}\n` : ''}
 Điểm tối đa của câu: ${resolvedMax} điểm.${rag.formattedContext}
 
 Hãy chấm bài làm trên và trả về JSON đúng cấu trúc.`,
@@ -1833,6 +1872,11 @@ Hãy chấm bài làm trên và trả về JSON đúng cấu trúc.`,
     const text = response.text || '{}';
     const result: any = safeParseAiJson(text);
     result.gradingStandard = result.gradingStandard || gradingStandard;
+    result.essayCategory = essayCategory;
+    result.nlvhGenre = nlvhGenre;
+    result.rubricBadge = rubricBadge;
+    result.rubricUpdatedAt = liveMoetState.updatedAt || Date.now();
+    result.rubricSources = liveMoetState.sources || [];
     result.maxPoints = typeof result.maxPoints === 'number' ? result.maxPoints : resolvedMax;
 
     res.json({ success: true, evaluation: result, ragSources: rag.matches });
@@ -1841,6 +1885,296 @@ Hãy chấm bài làm trên và trả về JSON đúng cấu trúc.`,
     res.status(500).json({
       error: 'Không thể nhận diện và chấm bài tự luận lúc này. Vui lòng thử lại.',
       details: error?.message,
+    });
+  }
+});
+
+// Endpoints: Real-time MOET / GD&ĐT Literature rubric status & manual refresh
+app.get('/api/ai/moet-rubric-status', (_req, res) => {
+  res.json({ success: true, rubric: getMoetRubricStatus() });
+});
+
+app.post('/api/ai/refresh-moet-rubric', async (_req, res) => {
+  try {
+    const rubric = await refreshMoetRubricFromWeb(getGeminiClient, true);
+    res.json({ success: true, rubric });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Không thể cập nhật quy cách chấm điểm Bộ GD&ĐT lúc này.' });
+  }
+});
+
+// Endpoint: Conversational Admin AI Exam Studio ("giống ChatGPT / Gemini")
+// Allows natural Vietnamese commands to parse uploaded source files 1:1 verbatim OR iteratively edit parsedExamPreview
+app.post('/api/gemini/exam-chat', async (req, res) => {
+  try {
+    const {
+      messages = [],
+      currentExam = null,
+      rawContent = '',
+      fileBase64,
+      fileName,
+      mimeType,
+      visualPages = [],
+      subject = 'Toán Học',
+      category = 'thptqg',
+      examType = 'practice',
+      targetTotalPoints = 10,
+      examTitle = '',
+    } = req.body || {};
+
+    const userMessages = Array.isArray(messages) ? messages : [];
+    const latestUserMsg = [...userMessages].reverse().find((m: any) => m?.role === 'user')?.content || '';
+    if (!String(latestUserMsg).trim()) {
+      res.status(400).json({ error: 'Vui lòng nhập yêu cầu trò chuyện cho AI.' });
+      return;
+    }
+
+    // 1. Extract source text + DOCX image tokens if an uploaded file is attached
+    let sourceText = typeof rawContent === 'string' ? rawContent : '';
+    const tokenToDataUrl: Record<string, string> = {};
+    let fileDetectedNotice = '';
+
+    if (fileBase64 && String(fileBase64).trim().length > 0) {
+      const cleanB64 = String(fileBase64).replace(/^data:[^;]+;base64,/, '');
+      const lowerName = String(fileName || '').toLowerCase();
+      const buffer = Buffer.from(cleanB64, 'base64');
+
+      try {
+        if (lowerName.endsWith('.docx') || String(mimeType || '').includes('wordprocessingml')) {
+          let imgCounter = 0;
+          const result: any = await mammoth.convertToHtml(
+            { buffer },
+            {
+              convertImage: mammoth.images.imgElement((image: any) =>
+                image.read('base64').then((b64: string) => {
+                  if (imgCounter >= 40) return { src: '' };
+                  const token = `[[IMG_TOKEN_${imgCounter++}]]`;
+                  tokenToDataUrl[token] = `data:${image.contentType || 'image/png'};base64,${b64}`;
+                  return { src: token };
+                })
+              ),
+            }
+          );
+          let html = String(result.value || '');
+          html = html.replace(/<img[^>]*src="(\[\[IMG_TOKEN_\d+\]\])"[^>]*>/gi, '\n$1\n');
+          html = convertHtmlTablesToMarkdown(html);
+          const plain = html
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/p>/gi, '\n\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/&nbsp;/g, ' ')
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .trim();
+          sourceText = normalizeVietnameseUnicode(`${plain}\n\n${sourceText}`.trim());
+          fileDetectedNotice = `Đã đọc tệp DOCX "${fileName}" (${imgCounter} hình ảnh gốc).`;
+        } else if ((lowerName.endsWith('.pdf') || String(mimeType || '').includes('pdf')) && PDFParseClass) {
+          const parser = new PDFParseClass({ data: buffer });
+          const pdfData = await parser.getText();
+          const extracted = normalizeVietnameseUnicode(String(pdfData?.text || ''));
+          if (extracted.trim().length > 20) {
+            sourceText = `${extracted}\n\n${sourceText}`.trim();
+          }
+          fileDetectedNotice = `Đã đọc tệp PDF "${fileName}".`;
+        } else if (lowerName.endsWith('.txt') || lowerName.endsWith('.tex') || lowerName.endsWith('.md')) {
+          const textFromFile = normalizeVietnameseUnicode(buffer.toString('utf-8'));
+          sourceText = `${textFromFile}\n\n${sourceText}`.trim();
+          fileDetectedNotice = `Đã đọc tệp văn bản/LaTeX "${fileName}".`;
+        }
+      } catch (fileErr: any) {
+        console.warn('[exam-chat] File extraction notice:', fileErr?.message || fileErr);
+      }
+    }
+
+    const catalog = sourceText.trim().length > 20 ? extractSourceQuestionCatalog(sourceText) : null;
+    const historyTranscript = userMessages
+      .slice(-8)
+      .map((m: any) => `${m.role === 'assistant' ? 'TRỢ LÝ AI' : 'QUẢN TRỊ VIÊN'}: ${String(m.content || '')}`)
+      .join('\n\n');
+
+    const hasCurrentExam = Boolean(currentExam && Array.isArray(currentExam.questions) && currentExam.questions.length > 0);
+    const compactCurrentExam = hasCurrentExam
+      ? JSON.stringify(
+          {
+            title: currentExam.title,
+            subject: currentExam.subject,
+            category: currentExam.category,
+            totalPoints: currentExam.totalPoints,
+            questions: currentExam.questions.map((q: any, i: number) => ({
+              order: i + 1,
+              id: q.id,
+              type: q.type,
+              section: q.section,
+              passageId: q.passageId,
+              passageRange: q.passageRange,
+              passageInstruction: q.passageInstruction,
+              passageContent: q.passageContent,
+              prompt: q.prompt,
+              options: q.options,
+              correctOptionIndex: q.correctOptionIndex,
+              subQuestions: q.subQuestions,
+              correctAnswer: q.correctAnswer,
+              acceptableAnswers: q.acceptableAnswers,
+              maxPoints: q.maxPoints,
+              points: q.points,
+              difficulty: q.difficulty,
+              explanation: q.explanation,
+              sampleSolution: q.sampleSolution,
+              rubric: q.rubric,
+              hasImage: Boolean(q.imageUrl),
+              hasPassageImage: Boolean(q.passageImageUrl),
+            })),
+          },
+          null,
+          2
+        )
+      : 'Chưa có đề xem trước nào.';
+
+    const systemInstruction = `
+Bạn là Trợ Lý Biên Tập & Khảo Thí AI cao cấp (giống ChatGPT/Gemini) dành riêng cho Quản Trị Viên Cổng Luyện Thi THPTQG, HSG Tỉnh/TP & ĐGNL V-ACT 2027.
+
+QUY TẮC TUYỆT ĐỐI VỀ ĐỘ CHÍNH XÁC:
+1. Hiểu đúng ý định của Quản Trị Viên từ lịch sử trò chuyện:
+   - Nếu Quản Trị Viên yêu cầu TẠO ĐỀ từ file/văn bản gốc -> Tạo chính xác 100% từng câu, KHÔNG được thêm câu bịa, KHÔNG được bỏ sót bất kỳ câu nào, KHÔNG làm sai lệch đề bài, số liệu, công thức LaTeX hay đoạn đọc hiểu. Giữ đúng phạm vi đoạn văn dùng chung (ví dụ "từ câu 26 đến 30" thì CHỈ gắn passageId/passageContent cho câu 26-30, câu 31 tuyệt đối bỏ sạch!).
+   - Nếu Quản Trị Viên yêu cầu SỬA / BỔ SUNG / XÓA / CHUYỂN ĐẠNG / GIẢI LẠI một hoặc nhiều câu trong đề hiện tại -> CHỈ thay đổi đúng phần Quản Trị Viên yêu cầu, giữ NGUYÊN VẸN tuyệt đối tất cả các câu còn lại (không tự ý xóa ảnh, không tự ý rút gọn văn bản).
+   - Nếu Quản Trị Viên CHỈ HỎI đáp án/thống kê/kiểm tra lỗi -> Trả lời chính xác, đặt "shouldUpdateExam": false và "updatedExam": null.
+2. Nếu có token ảnh DOCX dạng [[IMG_TOKEN_k]] trong văn bản nguồn -> GIỮ NGUYÊN token đó trong trường "imageToken" (ảnh của câu) hoặc "passageImageToken" (ảnh của bài đọc chung).
+3. Công thức toán học luôn bọc chuẩn LaTeX KaTeX $...$. Bảng số liệu dùng Markdown table chuẩn.
+4. Với câu Đúng/Sai phải có đủ 4 ý subQuestions (id: "a","b","c","d", text, isCorrect).
+5. Với câu Trắc nghiệm 4 lựa chọn có options ["A. ...","B. ...","C. ...","D. ..."] và correctOptionIndex (0..3).
+6. Với câu Tự luận có maxPoints, rubric (nếu có trong file gốc) và explanation/sampleSolution.
+
+Trả về DUY NHẤT JSON hợp lệ theo schema:
+{
+  "reply": "Câu trả lời tiếng Việt tự nhiên, rõ ràng, thân thiện như ChatGPT/Gemini giải thích bạn đã làm gì hoặc trả lời câu hỏi",
+  "shouldUpdateExam": true,
+  "changesSummary": ["Tóm tắt ngắn gọn từng thay đổi đã thực hiện"],
+  "updatedExam": {
+    "title": "Tên đề",
+    "subject": "${subject}",
+    "category": "${category}",
+    "examType": "${examType}",
+    "totalPoints": ${targetTotalPoints},
+    "description": "Mô tả ngắn",
+    "questions": [ ...toàn bộ danh sách câu hỏi đầy đủ sau khi tạo/chỉnh sửa... ]
+  }
+}
+Nếu "shouldUpdateExam" là false, trả "updatedExam": null.
+`;
+
+    const inputParts: any[] = [];
+    // Attach up to 4 rendered PDF/image pages if available for visual fidelity
+    if (Array.isArray(visualPages) && visualPages.length > 0 && /file|ảnh|đồ thị|hình|tạo|trích xuất|sai|thiếu|dư|bảng|gốc/i.test(latestUserMsg)) {
+      for (const vp of visualPages.slice(0, 4)) {
+        if (vp?.dataUrl && typeof vp.dataUrl === 'string') {
+          const b64 = vp.dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+          inputParts.push({
+            type: 'image',
+            mime_type: 'image/jpeg',
+            data: b64,
+          });
+        }
+      }
+    }
+
+    const promptText = `
+THÔNG TIN NGỮ CẢNH:
+- Môn học: ${subject}
+- Hệ thi: ${category} (${examType === 'official' ? 'Kỳ thi chính thức' : 'Bài ôn tập'})
+- Thang điểm mục tiêu: ${targetTotalPoints}
+- Tiêu đề mặc định: ${examTitle || '(giữ theo file gốc hoặc đề hiện tại)'}
+${fileDetectedNotice ? `- Tệp đính kèm: ${fileDetectedNotice}` : ''}
+${catalog ? `- Bộ đếm kiểm toán đề gốc phát hiện CHÍNH XÁC: ${catalog.expectedCount} câu hỏi.` : ''}
+
+LỊCH SỬ TRÒ CHUYỆN:
+${historyTranscript}
+
+ĐỀ THI XEM TRƯỚC HIỆN TẠI (Nếu chỉnh sửa, hãy giữ nguyên những câu không được nhắc tới):
+${compactCurrentExam.slice(0, 65000)}
+
+VĂN BẢN NGUỒN TỪ FILE / KHUNG NHẬP LIỆU:
+${sourceText.slice(0, 65000)}
+
+Hãy thực hiện chính xác tuyệt đối yêu cầu mới nhất của Quản Trị Viên: "${latestUserMsg}"
+`;
+
+    inputParts.push({ type: 'text', text: promptText });
+
+    const ai = getGeminiClient();
+    const interaction: any = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction: systemInstruction,
+      input: inputParts,
+      response_format: { type: 'text', mime_type: 'application/json' },
+      store: false,
+    });
+
+    const parsed: any = safeParseAiJson(interaction?.output_text || '{}');
+    let finalExam: any = null;
+
+    if (parsed?.shouldUpdateExam && parsed?.updatedExam && Array.isArray(parsed.updatedExam.questions)) {
+      const candidateExam = parsed.updatedExam;
+      // Preserve existing images (imageUrl / passageImageUrl) by matching id or order index!
+      if (hasCurrentExam) {
+        const oldById = new Map<string, any>();
+        currentExam.questions.forEach((oq: any) => {
+          if (oq?.id) oldById.set(oq.id, oq);
+        });
+        candidateExam.questions = candidateExam.questions.map((nq: any, idx: number) => {
+          const oldQ = (nq?.id && oldById.get(nq.id)) || currentExam.questions[idx];
+          if (oldQ) {
+            if (!nq.imageUrl && oldQ.imageUrl) nq.imageUrl = oldQ.imageUrl;
+            if (!nq.passageImageUrl && oldQ.passageImageUrl) nq.passageImageUrl = oldQ.passageImageUrl;
+            if (!nq.illustrationSvg && oldQ.illustrationSvg) nq.illustrationSvg = oldQ.illustrationSvg;
+            if (!nq.passageSvg && oldQ.passageSvg) nq.passageSvg = oldQ.passageSvg;
+          }
+          return nq;
+        });
+      }
+
+      // Attach any DOCX [[IMG_TOKEN_k]] images deterministically
+      if (Object.keys(tokenToDataUrl).length > 0) {
+        attachImagesByTokenDeterministically(candidateExam.questions, tokenToDataUrl);
+      }
+
+      // Run strict passage range isolation & cleanup guardrails
+      normalizeAndPropagatePassages(candidateExam.questions);
+      candidateExam.questions.forEach((q: any, i: number) => {
+        if (!q.id) q.id = `q${i + 1}`;
+        if (typeof q.prompt === 'string') q.prompt = cleanLatexArtifacts(stripSlotMarkers(q.prompt));
+        if (typeof q.explanation === 'string') q.explanation = cleanLatexArtifacts(q.explanation);
+      });
+
+      finalExam = {
+        ...candidateExam,
+        id: currentExam?.id || `exam-${Date.now()}`,
+        category: candidateExam.category || category,
+        subject: candidateExam.subject || subject,
+        examType: candidateExam.examType || examType,
+        totalPoints: Number(candidateExam.totalPoints) || Number(targetTotalPoints) || 10,
+        totalQuestionsCount: candidateExam.questions.length,
+        updatedAt: Date.now(),
+      };
+    }
+
+    res.json({
+      success: true,
+      reply: parsed?.reply || 'Đã xử lý xong yêu cầu của bạn.',
+      shouldUpdateExam: Boolean(finalExam),
+      changesSummary: Array.isArray(parsed?.changesSummary) ? parsed.changesSummary : [],
+      updatedExam: finalExam,
+      detectedSourceQuestions: catalog?.expectedCount || 0,
+    });
+  } catch (error: any) {
+    console.error('[exam-chat] Error:', error);
+    const formatted = formatUpstreamAiError(
+      'gemini',
+      Number(error?.status || error?.statusCode) || 500,
+      String(error?.message || error || '')
+    );
+    res.status(500).json({
+      error: formatted || error?.message || 'Không thể trò chuyện với AI lúc này. Vui lòng thử lại.',
     });
   }
 });

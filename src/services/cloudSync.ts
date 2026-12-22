@@ -32,7 +32,7 @@ import {
   isBootstrappedAdminEmail,
   ACTIVE_FIREBASE_CONFIG,
 } from './firebase';
-import { Exam, ExamAttempt, ExamScheduleItem, StudyDocument, User } from '../types';
+import { DailyAttendanceRecord, Exam, ExamAttempt, ExamScheduleItem, StudyDocument, User } from '../types';
 import {
   sanitizeFirestoreId,
   sliceBase64IntoChunks,
@@ -773,6 +773,9 @@ export const CloudSyncService = {
             answers: {},
             breakdown: [],
             officialLeaderboardUnlockAt: Number(d.officialLeaderboardUnlockAt) || 0,
+            hasEssay: Boolean(d.hasEssay),
+            essayCount: Number(d.essayCount) || 0,
+            hasFullDetails: false,
           });
         });
         list.sort((a, b) => b.submittedAt - a.submittedAt);
@@ -784,12 +787,91 @@ export const CloudSyncService = {
     );
   },
 
+  async fetchAllAttemptsForAdmin(): Promise<ExamAttempt[]> {
+    const status = this.getCloudAuthStatus();
+    if (!status.isCloudAdmin) return [];
+    try {
+      const snap = await getDocs(query(collection(db, 'attempts'), limit(500)));
+      const list: ExamAttempt[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        list.push({
+          id: d.id || docSnap.id,
+          examId: d.examId || '',
+          examTitle: d.examTitle || '',
+          examType: d.examType || 'practice',
+          category: d.category || 'thptqg',
+          subject: d.subject || '',
+          userId: d.userId || '',
+          userName: d.userName || 'Thí sinh',
+          userEmail: '',
+          userSchool: d.userSchool || '',
+          score: Number(d.score) || 0,
+          scaledScore: Number(d.score) || 0,
+          maxScore: Number(d.maxScore) || 10,
+          rawScore: Number(d.rawScore) || 0,
+          maxPossibleScore: Number(d.maxPossibleScore) || 10,
+          timeSpentSeconds: Number(d.timeSpentSeconds) || 0,
+          submittedAt: Number(d.submittedAt) || Date.now(),
+          answers: {},
+          breakdown: [],
+          officialLeaderboardUnlockAt: Number(d.officialLeaderboardUnlockAt) || 0,
+          hasEssay: Boolean(d.hasEssay),
+          essayCount: Number(d.essayCount) || 0,
+          hasFullDetails: false,
+        });
+      });
+      list.sort((a, b) => b.submittedAt - a.submittedAt);
+      return list;
+    } catch (error) {
+      console.warn('Admin fetchAllAttempts warning:', error);
+      return [];
+    }
+  },
+
+  async fetchAttemptDetailsFromCloud(
+    attemptId: string
+  ): Promise<{ answers: ExamAttempt['answers']; breakdown: ExamAttempt['breakdown']; imagesTruncated?: boolean } | null> {
+    if (!attemptId) return null;
+    const safeId = sanitizeFirestoreId(attemptId, 'att');
+    try {
+      const snap = await getDoc(doc(db, 'attempts', safeId, 'details', 'submission'));
+      if (!snap.exists()) return null;
+      const d = snap.data();
+      if (!d || typeof d !== 'object') return null;
+      return {
+        answers: (d.answers && typeof d.answers === 'object' ? d.answers : {}) as ExamAttempt['answers'],
+        breakdown: (Array.isArray(d.breakdown) ? d.breakdown : []) as ExamAttempt['breakdown'],
+        imagesTruncated: Boolean(d.imagesTruncated),
+      };
+    } catch (err: any) {
+      console.warn('fetchAttemptDetailsFromCloud notice:', err?.message || err);
+      return null;
+    }
+  },
+
   async saveAttemptToCloud(attempt: ExamAttempt): Promise<boolean> {
     const fbUser = auth.currentUser;
     if (!fbUser) return false;
     const attemptId = sanitizeFirestoreId(attempt.id, 'att');
     const examId = sanitizeFirestoreId(attempt.examId, 'exam');
     const path = `attempts/${attemptId}`;
+
+    const stripUndefined = (val: any): any => {
+      if (val === undefined) return undefined;
+      if (val === null || typeof val !== 'object') return val;
+      if (Array.isArray(val)) return val.map((item) => stripUndefined(item)).filter((item) => item !== undefined);
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        const cleaned = stripUndefined(v);
+        if (cleaned !== undefined) out[k] = cleaned;
+      }
+      return out;
+    };
+
+    const essayCount = (attempt.breakdown || []).filter((b) => b.type === 'essay').length;
+    const hasEssay = Boolean(attempt.hasEssay || essayCount > 0);
+
     try {
       await setDoc(doc(db, 'attempts', attemptId), {
         id: attemptId,
@@ -811,16 +893,152 @@ export const CloudSyncService = {
         submittedAt: Number(attempt.submittedAt) || Date.now(),
         officialLeaderboardUnlockAt: Number(attempt.officialLeaderboardUnlockAt) || Date.now(),
         isPublicLeaderboard: true,
+        hasEssay,
+        essayCount,
         createdAt: serverTimestamp(),
       });
-      return true;
     } catch (error) {
-      console.warn('Cloud attempt sync warning:', error);
+      // Retry without new optional fields in case deployed Firestore rules are an older version
       try {
-        handleFirestoreError(error, OperationType.CREATE, path);
-      } catch {
-        return false;
+        await setDoc(doc(db, 'attempts', attemptId), {
+          id: attemptId,
+          examId,
+          examTitle: String(attempt.examTitle || 'Đề Thi').slice(0, 300),
+          examType: attempt.examType === 'official' ? 'official' : 'practice',
+          category: ['thptqg', 'vact', 'hsg', 'practice_quiz'].includes(attempt.category)
+            ? attempt.category
+            : 'thptqg',
+          subject: String(attempt.subject || 'Tổng hợp').slice(0, 120),
+          userId: fbUser.uid,
+          userName: String(attempt.userName || fbUser.displayName || 'Thí sinh').slice(0, 120),
+          userSchool: String(attempt.userSchool || '').slice(0, 180),
+          score: Math.max(0, Math.min(2000, Number(attempt.score) || 0)),
+          maxScore: Math.max(0, Math.min(2000, Number(attempt.maxScore) || 10)),
+          rawScore: Number(attempt.rawScore) || 0,
+          maxPossibleScore: Number(attempt.maxPossibleScore) || 10,
+          timeSpentSeconds: Math.max(0, Math.min(86400, Number(attempt.timeSpentSeconds) || 0)),
+          submittedAt: Number(attempt.submittedAt) || Date.now(),
+          officialLeaderboardUnlockAt: Number(attempt.officialLeaderboardUnlockAt) || Date.now(),
+          isPublicLeaderboard: true,
+          createdAt: serverTimestamp(),
+        });
+      } catch (fallbackErr) {
+        console.warn('Cloud attempt sync warning:', fallbackErr || error);
+        try {
+          handleFirestoreError(fallbackErr, OperationType.CREATE, path);
+        } catch {
+          return false;
+        }
       }
+    }
+
+    // Save full MC + Essay submission details privately under /attempts/{id}/details/submission
+    try {
+      let cleanAnswers = stripUndefined(attempt.answers || {});
+      let cleanBreakdown = stripUndefined((attempt.breakdown || []).slice(0, 200));
+      let imagesTruncated = false;
+
+      const estimateBytes = () =>
+        JSON.stringify({ answers: cleanAnswers, breakdown: cleanBreakdown }).length;
+
+      if (estimateBytes() > 750000) {
+        imagesTruncated = true;
+        const stripImage = (v: any): any => {
+          if (v && typeof v === 'object' && !Array.isArray(v) && 'imageBase64' in v) {
+            const copy = { ...v };
+            delete copy.imageBase64;
+            return copy;
+          }
+          return v;
+        };
+        const strippedAns: Record<string, any> = {};
+        for (const [k, v] of Object.entries(cleanAnswers)) {
+          strippedAns[k] = stripImage(v);
+        }
+        cleanAnswers = strippedAns;
+        cleanBreakdown = cleanBreakdown.map((b: any) => ({
+          ...b,
+          userAnswer: stripImage(b?.userAnswer),
+        }));
+      }
+
+      await setDoc(doc(db, 'attempts', attemptId, 'details', 'submission'), {
+        attemptId,
+        userId: fbUser.uid,
+        answers: cleanAnswers,
+        breakdown: cleanBreakdown,
+        imagesTruncated,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (detailErr: any) {
+      // Non-fatal: summary saved and full details remain permanently in local IndexedDB
+      console.warn('Cloud attempt detail sync skipped:', detailErr?.message || detailErr);
+    }
+
+    return true;
+  },
+
+  async saveAttendancePresenceToCloud(record: DailyAttendanceRecord): Promise<boolean> {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return false;
+    const safeDate = String(record.date || '').match(/^\d{4}-\d{2}-\d{2}$/)
+      ? record.date
+      : '';
+    if (!safeDate) return false;
+    const recordId = sanitizeFirestoreId(`${fbUser.uid}_${safeDate}`, 'attrec');
+    try {
+      await setDoc(doc(db, 'attendance', recordId), {
+        id: recordId,
+        date: safeDate,
+        userId: fbUser.uid,
+        userName: String(record.userName || fbUser.displayName || 'Thí sinh').slice(0, 120),
+        userSchool: String(record.userSchool || '').slice(0, 180),
+        attended: Boolean(record.attended),
+        examsCompletedCount: Math.max(0, Math.min(500, Number(record.examsCompletedCount) || 0)),
+        examTitles: Array.isArray(record.examTitles)
+          ? record.examTitles.map((t) => String(t).slice(0, 200)).slice(0, 100)
+          : [],
+        totalScoreAccumulated: Number(record.totalScoreAccumulated) || 0,
+        totalTimeSpentSeconds: Number(record.totalTimeSpentSeconds) || 0,
+        lastActiveAt: Number(record.lastActiveAt) || Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch {
+      // Non-fatal if attendance rules are not yet published in Firebase Console
+      return false;
+    }
+  },
+
+  async fetchAttendanceForAdmin(dateStr?: string): Promise<DailyAttendanceRecord[]> {
+    const status = this.getCloudAuthStatus();
+    if (!status.isCloudAdmin) return [];
+    try {
+      const q = dateStr
+        ? query(collection(db, 'attendance'), where('date', '==', dateStr), limit(300))
+        : query(collection(db, 'attendance'), limit(500));
+      const snap = await getDocs(q);
+      const list: DailyAttendanceRecord[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        list.push({
+          id: d.id || docSnap.id,
+          date: d.date || '',
+          userId: d.userId || '',
+          userName: d.userName || 'Thí sinh',
+          userEmail: '',
+          userSchool: d.userSchool || '',
+          attended: Boolean(d.attended),
+          examsCompletedCount: Number(d.examsCompletedCount) || 0,
+          examTitles: Array.isArray(d.examTitles) ? d.examTitles : [],
+          totalScoreAccumulated: Number(d.totalScoreAccumulated) || 0,
+          totalTimeSpentSeconds: Number(d.totalTimeSpentSeconds) || 0,
+          lastActiveAt: Number(d.lastActiveAt) || 0,
+        });
+      });
+      return list;
+    } catch {
+      return [];
     }
   },
 

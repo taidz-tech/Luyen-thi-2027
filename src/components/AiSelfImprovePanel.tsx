@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Brain, Database, RefreshCw, Sparkles, TrendingUp, CheckCircle2, Clock } from 'lucide-react';
+import { Brain, Database, RefreshCw, Sparkles, TrendingUp, CheckCircle2, Clock, BookOpenCheck, ExternalLink } from 'lucide-react';
+
+interface MoetRubricStatus {
+  academicYear?: string;
+  nlxhUpdateNote?: string;
+  nlvhUpdateNote?: string;
+  updatedAt: number;
+  sources: Array<{ title?: string; url: string }>;
+  isLiveWebGrounded?: boolean;
+}
 
 interface SelfImproveStatus {
   totalKnowledgeChunks: number;
@@ -35,19 +44,47 @@ export const AiSelfImprovePanel: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [moetRubric, setMoetRubric] = useState<MoetRubricStatus | null>(null);
+  const [refreshingRubric, setRefreshingRubric] = useState(false);
 
   const loadStatus = async () => {
     setLoading(true);
     try {
-      const resp = await fetch('/api/ai/self-improve-status');
+      const [resp, rubricResp] = await Promise.all([
+        fetch('/api/ai/self-improve-status'),
+        fetch('/api/ai/moet-rubric-status'),
+      ]);
       const data = await resp.json();
       if (data?.success && data.status) {
         setStatus(data.status);
+      }
+      const rubricData = await rubricResp.json().catch(() => null);
+      if (rubricData?.success && rubricData.rubric) {
+        setMoetRubric(rubricData.rubric);
       }
     } catch {
       // ignore transient offline
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRefreshMoetRubric = async () => {
+    setRefreshingRubric(true);
+    setMessage(null);
+    try {
+      const resp = await fetch('/api/ai/refresh-moet-rubric', { method: 'POST' });
+      const data = await resp.json();
+      if (data?.success && data.rubric) {
+        setMoetRubric(data.rubric);
+        setMessage('Đã cập nhật quy cách chấm điểm Ngữ Văn mới nhất từ Bộ GD&ĐT!');
+      } else {
+        setMessage(data?.error || 'Không thể cập nhật quy cách chấm điểm lúc này.');
+      }
+    } catch (err: any) {
+      setMessage('Lỗi kết nối khi cập nhật quy cách Bộ GD&ĐT: ' + (err?.message || 'Thử lại sau.'));
+    } finally {
+      setRefreshingRubric(false);
     }
   };
 
@@ -196,6 +233,69 @@ export const AiSelfImprovePanel: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Real-time MOET / GD&ĐT Literature Grading Rubric Card */}
+      <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BookOpenCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <div>
+              <div className="text-xs font-extrabold text-slate-900 dark:text-amber-200">
+                Quy Cách Chấm Ngữ Văn Bộ GD&amp;ĐT (Thời Gian Thực)
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                NLXH: 5 tiêu chí cốt lõi chuẩn Bộ • NLVH: Tự động cập nhật barem theo dạng đề GDPT 2018
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRefreshMoetRubric()}
+            disabled={refreshingRubric}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingRubric ? 'animate-spin' : ''}`} />
+            {refreshingRubric ? 'Đang cập nhật...' : 'Cập nhật quy cách Bộ GD&ĐT ngay'}
+          </button>
+        </div>
+        {moetRubric && (moetRubric.nlxhUpdateNote || moetRubric.nlvhUpdateNote) && (
+          <div className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+            {moetRubric.nlxhUpdateNote && (
+              <p>
+                <strong className="text-slate-900 dark:text-amber-100">NLXH:</strong> {moetRubric.nlxhUpdateNote}
+              </p>
+            )}
+            {moetRubric.nlvhUpdateNote && (
+              <p>
+                <strong className="text-slate-900 dark:text-amber-100">NLVH:</strong> {moetRubric.nlvhUpdateNote}
+              </p>
+            )}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+          <span>
+            {moetRubric?.updatedAt
+              ? `Cập nhật gần nhất: ${new Date(moetRubric.updatedAt).toLocaleString('vi-VN')}${moetRubric.isLiveWebGrounded ? ' • Đã đồng bộ trực tiếp từ Web' : ''}`
+              : `Năm học ${moetRubric?.academicYear || '2026-2027 (GDPT 2018)'} • Bộ quy chuẩn mặc định`}
+          </span>
+          {Array.isArray(moetRubric?.sources) && moetRubric.sources.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {moetRubric.sources.slice(0, 2).map((src, idx) => (
+                <a
+                  key={idx}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 underline hover:text-amber-600 dark:hover:text-amber-300"
+                >
+                  {src.title || 'Nguồn GD&ĐT'}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

@@ -87,12 +87,20 @@ export const MyHistory: React.FC<MyHistoryProps> = ({
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-800 text-slate-300">
                       {att.subject}
                     </span>
                     <span className="text-xs text-slate-500">
                       {att.examType === 'official' ? 'Kỳ Thi Chính Thức' : 'Bài Ôn Tập'}
+                    </span>
+                    {(att.hasEssay || (att.breakdown || []).some((b) => b.type === 'essay')) && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                        Có bài tự luận
+                      </span>
+                    )}
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Lưu đầy đủ bài làm
                     </span>
                   </div>
                   <h4 className="text-sm font-bold text-slate-100 group-hover:text-amber-300 transition-colors mt-0.5 line-clamp-1">

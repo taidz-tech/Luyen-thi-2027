@@ -481,20 +481,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </button>
           </form>
 
-          {/* Cloud Shared Catalog Assurance Footer */}
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+          {/* Simple Catalog Count Footer */}
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-slate-800 dark:text-slate-300">
               <span className="flex items-center gap-1.5 font-semibold">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                Kho học liệu đám mây:
+                Kho học liệu hiện có:
               </span>
               <span className="tabular-nums whitespace-nowrap shrink-0 text-amber-600 dark:text-amber-300 font-bold">
                 {totalExamsCount} đề • {totalBooksCount} sách 3D
               </span>
             </div>
-            <p>
-              Mỗi thí sinh đăng ký/đăng nhập bằng Email cá nhân hoặc Google sẽ lưu riêng lịch sử làm bài trên mọi thiết bị và luôn thấy đầy đủ 100% đề thi &amp; sách 3D do Quản Trị Viên (<span className="text-amber-600 dark:text-amber-300 font-medium">{PRIMARY_ADMIN_EMAIL}</span>) tải lên.
-            </p>
           </div>
         </div>
       </div>

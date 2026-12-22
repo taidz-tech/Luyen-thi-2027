@@ -123,6 +123,13 @@ export interface EssayUserAnswer {
   imageBase64?: string;
   typedText?: string;
   gradingStandard?: 'file_key' | 'bo_gddt_sgk';
+  essayCategory?: 'lit_nlxh' | 'lit_nlvh' | 'lit_reading' | 'other_subject_flexible';
+  nlvhGenre?: string;
+  rubricBadge?: string;
+  rubricUpdatedAt?: number;
+  rubricSources?: Array<{ title?: string; url: string }>;
+  strengths?: string[];
+  improvements?: string[];
   aiGraded?: boolean;
   scoreAwarded?: number;
   feedback?: string;
@@ -164,6 +171,9 @@ export interface ExamAttempt {
   answers: Record<string, StudentAnswerValue>;
   breakdown: QuestionResultBreakdown[];
   officialLeaderboardUnlockAt?: number;
+  hasEssay?: boolean;
+  essayCount?: number;
+  hasFullDetails?: boolean;
   motivationalFeedback?: {
     tier: 'excellent' | 'good' | 'effort';
     title: string;

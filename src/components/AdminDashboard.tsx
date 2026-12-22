@@ -12,6 +12,8 @@ import { VietnamBioClock } from './VietnamBioClock';
 import { ExamScheduleSettingsModal } from './ExamScheduleSettingsModal';
 import { EnvConfigModal } from './EnvConfigModal';
 import { AiSelfImprovePanel } from './AiSelfImprovePanel';
+import { AdminExamChatPanel } from './AdminExamChatPanel';
+import { ExamSubmissionDetailView } from './ExamSubmissionDetailView';
 import { ADMIN_SUBJECT_OPTIONS } from '../utils/examSubjectAndEssay';
 import {
   applyCroppedFiguresToQuestions,
@@ -65,6 +67,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [aiParsing, setAiParsing] = useState(false);
   const [isSavingExam, setIsSavingExam] = useState(false);
   const [parsedExamPreview, setParsedExamPreview] = useState<Exam | null>(null);
+  const [previousExamPreview, setPreviousExamPreview] = useState<Exam | null>(null);
   const [previewPage, setPreviewPage] = useState(1);
   const PREVIEW_PAGE_SIZE = 20;
   const [aiError, setAiError] = useState<string | null>(null);
@@ -98,6 +101,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [scoreSearch, setScoreSearch] = useState('');
   const [scoreExamFilter, setScoreExamFilter] = useState('all');
   const [inspectAttempt, setInspectAttempt] = useState<ExamAttempt | null>(null);
+  const [isRefreshingAttempts, setIsRefreshingAttempts] = useState(false);
 
   // Manage Exams search, filter & inline 2-step delete confirmation (never uses window.confirm)
   const [manageExamSearch, setManageExamSearch] = useState('');
@@ -1941,6 +1945,50 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
                 </button>
               )}
             </div>
+
+            {/* Conversational AI Chat Studio for 1:1 exact exam creation & editing */}
+            <div className="pt-2">
+              <AdminExamChatPanel
+                currentExam={parsedExamPreview}
+                uploadedFile={uploadedFile ? { name: uploadedFile.name, mimeType: uploadedFile.mimeType, base64: uploadedFile.base64 } : null}
+                rawText={rawText}
+                category={category}
+                subject={subject}
+                examType={examType}
+                targetTotalPoints={category === 'vact' ? 1200 : category === 'hsg' ? 20 : 10}
+                examTitle={examTitle}
+                canUndo={Boolean(previousExamPreview)}
+                onApplyExamUpdate={(updated, summary) => {
+                  setPreviousExamPreview(parsedExamPreview);
+                  const nextExam: Exam = {
+                    id: updated.id || parsedExamPreview?.id || `exam-${Date.now()}`,
+                    title: updated.title || examTitle.trim() || parsedExamPreview?.title || 'Đề Thi AI Studio 2027',
+                    category: (updated.category as ExamCategory) || category,
+                    subject: updated.subject || subject,
+                    examType: (updated.examType as 'practice' | 'official') || examType,
+                    timeMinutes: updated.timeMinutes ?? (examType === 'official' ? timeMinutes : null),
+                    description: updated.description || parsedExamPreview?.description || '',
+                    totalPoints: updated.totalPoints || parsedExamPreview?.totalPoints || (category === 'vact' ? 1200 : category === 'hsg' ? 20 : 10),
+                    questions: Array.isArray(updated.questions) ? updated.questions : (parsedExamPreview?.questions || []),
+                    sections: updated.sections || parsedExamPreview?.sections,
+                    createdBy: currentUser.email,
+                    createdAt: parsedExamPreview?.createdAt || Date.now(),
+                    updatedAt: Date.now(),
+                  };
+                  setParsedExamPreview(nextExam);
+                  setPreviewPage(1);
+                  if (summary.length > 0) {
+                    setAiSuccessMsg(`AI Chat đã cập nhật đề thi (${nextExam.questions.length} câu): ${summary[0]}`);
+                  }
+                }}
+                onUndo={() => {
+                  if (!previousExamPreview) return;
+                  setParsedExamPreview(previousExamPreview);
+                  setPreviousExamPreview(null);
+                  setAiSuccessMsg('Đã khôi phục bản đề thi trước khi chỉnh sửa AI Chat.');
+                }}
+              />
+            </div>
           </div>
 
           {/* AI Parsed Exam Live Preview */}
@@ -2767,7 +2815,7 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
               />
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <span className="text-xs text-slate-400">Lọc theo đề:</span>
               <select
                 value={scoreExamFilter}
@@ -2781,6 +2829,24 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                disabled={isRefreshingAttempts}
+                onClick={async () => {
+                  setIsRefreshingAttempts(true);
+                  try {
+                    const cloudAtts = await CloudSyncService.fetchAllAttemptsForAdmin();
+                    if (cloudAtts.length > 0) StorageService.mergeCloudAttempts(cloudAtts);
+                    onExamsUpdated();
+                  } finally {
+                    setIsRefreshingAttempts(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingAttempts ? 'animate-spin' : ''}`} />
+                Đồng bộ bài nộp
+              </button>
             </div>
           </div>
 
@@ -2816,8 +2882,13 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
                             <div className="text-[10px] text-slate-400">{att.userEmail}</div>
                           </td>
                           <td className="p-3.5 text-slate-300">{att.userSchool}</td>
-                          <td className="p-3.5 text-slate-300 max-w-xs truncate">
-                            {att.examTitle}
+                          <td className="p-3.5 text-slate-300 max-w-xs">
+                            <div className="truncate">{att.examTitle}</div>
+                            {(att.hasEssay || (att.breakdown || []).some((b) => b.type === 'essay')) && (
+                              <span className="inline-block mt-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                                Có tự luận
+                              </span>
+                            )}
                           </td>
                           <td className="p-3.5 text-center">
                             <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-amber-300 border border-amber-500/30">
@@ -3234,21 +3305,13 @@ Câu 4 (Tự luận): Chứng minh rằng phương trình luôn có ít nhất 2
 
             <div className="space-y-3">
               <h5 className="text-xs font-bold text-slate-300 uppercase">
-                Chi Tiết Từng Câu Hỏi:
+                Toàn Bộ Bài Làm Của Thí Sinh (Trắc Nghiệm & Tự Luận):
               </h5>
-              {inspectAttempt.breakdown.map((b, idx) => (
-                <div key={idx} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between font-bold">
-                    <span className="text-slate-200">Câu {idx + 1} ({b.type})</span>
-                    <span className={b.isFullyCorrect ? 'text-emerald-400' : 'text-amber-400'}>
-                      +{b.scoreAwarded} / {b.maxScore} điểm
-                    </span>
-                  </div>
-                  <div className="text-slate-400 text-[11px]">
-                    <strong>Lời giải:</strong> <MathText content={b.explanation} />
-                  </div>
-                </div>
-              ))}
+              <ExamSubmissionDetailView
+                attempt={inspectAttempt}
+                exam={exams.find((e) => e.id === inspectAttempt.examId) || null}
+                onHydrated={(updated) => setInspectAttempt(updated)}
+              />
             </div>
 
             <button

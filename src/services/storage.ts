@@ -2,6 +2,12 @@ import { Exam, ExamAttempt, Question, User, QuestionResultBreakdown, ExamNotific
 import { IndexedDbStorage } from './indexedDbStorage';
 import { CloudSyncService } from './cloudSync';
 import { sanitizeFirestoreId, buildGuestUser, sanitizeGuestProfile } from '../utils/pdfChunkUtils';
+import {
+  buildUnifiedAttendanceRows,
+  computeAttendanceStreak,
+  toVietnamDateString,
+  UnifiedAttendanceRow,
+} from '../utils/attendanceUtils';
 
 export const DEFAULT_ADMIN_META = {
   email: 'nguyenthetai0309@gmail.com',
@@ -31,6 +37,8 @@ let indexedDbExamsCache: Exam[] = [];
 let cloudDocumentsCache: StudyDocument[] = [];
 let indexedDbDocumentsCache: StudyDocument[] = [];
 let cloudAttemptsCache: ExamAttempt[] = [];
+let indexedDbAttemptsCache: ExamAttempt[] = [];
+let cloudAttendanceCache: DailyAttendanceRecord[] = [];
 let cloudUsersCache: User[] = [];
 
 export const DEFAULT_EXAM_SCHEDULES: ExamScheduleItem[] = [
@@ -847,6 +855,15 @@ export const StorageService = {
         window.dispatchEvent(new CustomEvent('vact_exams_updated'));
       }
     }).catch(() => {});
+
+    // Hydrate full MC + Essay attempts permanently from IndexedDB
+    IndexedDbStorage.getAllAttempts().then((idbAttempts) => {
+      if (idbAttempts && idbAttempts.length > 0) {
+        indexedDbAttemptsCache = idbAttempts;
+        window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { source: 'idb_attempts' } }));
+        window.dispatchEvent(new CustomEvent('vact_attendance_updated'));
+      }
+    }).catch(() => {});
   },
 
   setCloudUserSession(user: User) {
@@ -880,9 +897,30 @@ export const StorageService = {
   },
 
   mergeCloudAttempts(cloudAttempts: ExamAttempt[]) {
-    cloudAttemptsCache = cloudAttempts || [];
+    const map = new Map<string, ExamAttempt>();
+    for (const existing of cloudAttemptsCache) {
+      if (existing && existing.id) map.set(existing.id, existing);
+    }
+    for (const incoming of cloudAttempts || []) {
+      if (!incoming || !incoming.id) continue;
+      const prev = map.get(incoming.id);
+      if (prev && prev.hasFullDetails && !incoming.hasFullDetails) {
+        map.set(incoming.id, { ...incoming, answers: prev.answers, breakdown: prev.breakdown, hasFullDetails: true });
+      } else {
+        map.set(incoming.id, incoming);
+      }
+    }
+    cloudAttemptsCache = Array.from(map.values()).sort((a, b) => b.submittedAt - a.submittedAt);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { source: 'cloud_attempts' } }));
+      window.dispatchEvent(new CustomEvent('vact_attendance_updated'));
+    }
+  },
+
+  mergeCloudAttendance(records: DailyAttendanceRecord[]) {
+    cloudAttendanceCache = records || [];
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_attendance_updated'));
     }
   },
 
@@ -1334,14 +1372,14 @@ export const StorageService = {
       exams.unshift({ ...exam });
     }
 
-    // 4. Quota-safe write to localStorage
+    // 4. Quota-safe write to localStorage (never truncate or wipe student attempt history!)
     try {
       localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(exams));
     } catch (quotaErr) {
-      console.warn('localStorage quota reached when saving exams. Freeing old attempt logs...', quotaErr);
+      console.warn('localStorage quota reached when saving exams. Preserving full attempts in IndexedDB...', quotaErr);
       try {
-        const attempts = this.getAttempts().slice(0, 30);
-        localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify(attempts));
+        const lightweightAttempts = this.getAttempts().map((a) => this.stripHeavyImagesForLocalStorage(a));
+        localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify(lightweightAttempts));
         localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(exams));
       } catch {
         console.warn('Exam saved in IndexedDB and in-memory cache successfully.');
@@ -1413,6 +1451,38 @@ export const StorageService = {
     }
   },
 
+  stripHeavyImagesForLocalStorage(attempt: ExamAttempt): ExamAttempt {
+    const stripImg = (val: any): any => {
+      if (val && typeof val === 'object' && !Array.isArray(val) && 'imageBase64' in val && typeof val.imageBase64 === 'string' && val.imageBase64.length > 50000) {
+        const copy = { ...val };
+        delete copy.imageBase64;
+        return copy;
+      }
+      return val;
+    };
+    const nextAnswers: Record<string, any> = {};
+    for (const [k, v] of Object.entries(attempt.answers || {})) {
+      nextAnswers[k] = stripImg(v);
+    }
+    const nextBreakdown = (attempt.breakdown || []).map((b) => ({
+      ...b,
+      userAnswer: stripImg(b.userAnswer),
+    }));
+    return {
+      ...attempt,
+      answers: nextAnswers,
+      breakdown: nextBreakdown,
+    };
+  },
+
+  hasRichAttemptDetails(attempt?: ExamAttempt | null): boolean {
+    if (!attempt) return false;
+    if (attempt.hasFullDetails) return true;
+    const hasBreakdown = Array.isArray(attempt.breakdown) && attempt.breakdown.length > 0;
+    const hasAnswers = Boolean(attempt.answers && Object.keys(attempt.answers).length > 0);
+    return hasBreakdown || hasAnswers;
+  },
+
   getAttempts(): ExamAttempt[] {
     let localAttempts: ExamAttempt[] = [];
     try {
@@ -1423,13 +1493,71 @@ export const StorageService = {
     }
 
     const merged = new Map<string, ExamAttempt>();
-    for (const a of localAttempts) {
-      if (a && a.id) merged.set(a.id, a);
-    }
-    for (const a of cloudAttemptsCache) {
-      if (a && a.id && !merged.has(a.id)) merged.set(a.id, a);
-    }
+    const putAttempt = (incoming: ExamAttempt) => {
+      if (!incoming || !incoming.id) return;
+      const essayCount = incoming.essayCount ?? (incoming.breakdown || []).filter((b) => b.type === 'essay').length;
+      const enriched: ExamAttempt = {
+        ...incoming,
+        hasEssay: Boolean(incoming.hasEssay || essayCount > 0),
+        essayCount,
+        hasFullDetails: this.hasRichAttemptDetails(incoming),
+      };
+      const existing = merged.get(incoming.id);
+      if (!existing) {
+        merged.set(incoming.id, enriched);
+        return;
+      }
+      // Always keep whichever copy has full answers/breakdown (never let a lightweight cloud summary overwrite rich details!)
+      const existingRich = this.hasRichAttemptDetails(existing);
+      const incomingRich = this.hasRichAttemptDetails(enriched);
+      if (incomingRich && !existingRich) {
+        merged.set(incoming.id, { ...existing, ...enriched, userEmail: enriched.userEmail || existing.userEmail });
+      } else if (existingRich && !incomingRich) {
+        merged.set(incoming.id, {
+          ...enriched,
+          answers: existing.answers,
+          breakdown: existing.breakdown,
+          hasFullDetails: true,
+          hasEssay: Boolean(existing.hasEssay || enriched.hasEssay),
+          essayCount: Math.max(existing.essayCount || 0, enriched.essayCount || 0),
+          userEmail: existing.userEmail || enriched.userEmail,
+        });
+      } else {
+        merged.set(incoming.id, {
+          ...existing,
+          ...enriched,
+          userEmail: enriched.userEmail || existing.userEmail,
+        });
+      }
+    };
+
+    // Merge Cloud -> localStorage -> IndexedDB (IndexedDB holds full un-stripped MC + Essay details)
+    for (const a of cloudAttemptsCache) putAttempt(a);
+    for (const a of localAttempts) putAttempt(a);
+    for (const a of indexedDbAttemptsCache) putAttempt(a);
+
     return Array.from(merged.values()).sort((a, b) => b.submittedAt - a.submittedAt);
+  },
+
+  saveHydratedAttemptDetails(
+    attemptId: string,
+    details: { answers: ExamAttempt['answers']; breakdown: ExamAttempt['breakdown'] }
+  ): ExamAttempt | null {
+    const all = this.getAttempts();
+    const target = all.find((a) => a.id === attemptId);
+    if (!target) return null;
+    const essayCount = (details.breakdown || []).filter((b) => b.type === 'essay').length;
+    const updated: ExamAttempt = {
+      ...target,
+      answers: details.answers,
+      breakdown: details.breakdown,
+      hasEssay: Boolean(target.hasEssay || essayCount > 0),
+      essayCount: Math.max(target.essayCount || 0, essayCount),
+      hasFullDetails: true,
+    };
+    indexedDbAttemptsCache = [updated, ...indexedDbAttemptsCache.filter((a) => a.id !== attemptId)];
+    void IndexedDbStorage.saveAttempt(updated);
+    return updated;
   },
 
   saveAttempt(attempt: ExamAttempt) {
@@ -1439,14 +1567,30 @@ export const StorageService = {
     if (attempt.score === undefined) {
       attempt.score = attempt.scaledScore;
     }
-    const attempts = this.getAttempts();
-    attempts.unshift(attempt);
+    const essayCount = (attempt.breakdown || []).filter((b) => b.type === 'essay').length;
+    attempt.hasEssay = Boolean(attempt.hasEssay || essayCount > 0);
+    attempt.essayCount = essayCount;
+    attempt.hasFullDetails = this.hasRichAttemptDetails(attempt);
+
+    // 1. Permanently save full submission (MC + Essay + photos) into IndexedDB (no 5MB cap, never truncated)
+    indexedDbAttemptsCache = [attempt, ...indexedDbAttemptsCache.filter((a) => a.id !== attempt.id)];
+    void IndexedDbStorage.saveAttempt(attempt);
+
+    // 2. Save to localStorage (strip oversized photos ONLY from localStorage copy if quota is exceeded)
+    const attempts = [attempt, ...this.getAttempts().filter((a) => a.id !== attempt.id)];
     try {
       localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify(attempts));
-    } catch {}
+    } catch {
+      try {
+        const lightweight = attempts.map((a) => this.stripHeavyImagesForLocalStorage(a));
+        localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify(lightweight));
+      } catch {}
+    }
+
+    // 3. Sync summary + full submission details privately to Firebase Firestore
     CloudSyncService.saveAttemptToCloud(attempt).catch(() => {});
 
-    // Auto-record daily study attendance for this candidate
+    // 4. Auto-record daily study attendance for this candidate (local + cloud)
     try {
       this.recordAttendance(
         attempt.userId,
@@ -1459,6 +1603,9 @@ export const StorageService = {
       );
     } catch (err) {
       console.warn('Attendance auto-log notice:', err);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_exams_updated', { detail: { source: 'save_attempt' } }));
     }
   },
 
@@ -1976,14 +2123,53 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
 
   // --- Real-time Daily Attendance & Study Streak Tracking ---
   getTodayDateString(): string {
-    const now = new Date();
-    // UTC+7 Vietnam Time calculation
-    const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-    const vnTime = new Date(utcMs + 7 * 3600000);
-    const y = vnTime.getFullYear();
-    const m = String(vnTime.getMonth() + 1).padStart(2, '0');
-    const d = String(vnTime.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return toVietnamDateString(Date.now());
+  },
+
+  recordDailyPresence(user: User | null | undefined, activityLabel?: string): DailyAttendanceRecord | null {
+    if (!user || !user.id || user.role === 'admin' || user.isGuest) return null;
+    const todayStr = this.getTodayDateString();
+    const recordId = `${user.id}_${todayStr}`;
+    const allRecords: DailyAttendanceRecord[] = this.getRawAttendanceRecords();
+    const existingIdx = allRecords.findIndex((r) => r.id === recordId);
+
+    let record: DailyAttendanceRecord;
+    if (existingIdx >= 0) {
+      record = {
+        ...allRecords[existingIdx],
+        userName: user.name || allRecords[existingIdx].userName,
+        userEmail: user.email || allRecords[existingIdx].userEmail,
+        userSchool: user.school || allRecords[existingIdx].userSchool,
+        attended: true,
+        lastActiveAt: Date.now(),
+      };
+      allRecords[existingIdx] = record;
+    } else {
+      record = {
+        id: recordId,
+        date: todayStr,
+        userId: user.id,
+        userName: user.name || 'Thí sinh',
+        userEmail: user.email || '',
+        userSchool: user.school || '',
+        examsCompletedCount: 0,
+        examTitles: activityLabel ? [activityLabel] : [],
+        totalScoreAccumulated: 0,
+        totalTimeSpentSeconds: 0,
+        attended: true,
+        lastActiveAt: Date.now(),
+      };
+      allRecords.push(record);
+    }
+
+    try {
+      localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(allRecords));
+    } catch {}
+    CloudSyncService.saveAttendancePresenceToCloud(record).catch(() => {});
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_attendance_updated'));
+    }
+    return record;
   },
 
   recordAttendance(
@@ -2003,11 +2189,11 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
     let record: DailyAttendanceRecord;
 
     if (existingIdx >= 0) {
-      record = allRecords[existingIdx];
+      record = { ...allRecords[existingIdx] };
       record.examsCompletedCount = (record.examsCompletedCount || 0) + 1;
       if (!record.examTitles) record.examTitles = [];
-      if (!record.examTitles.includes(examTitle)) {
-        record.examTitles.push(examTitle);
+      if (examTitle && !record.examTitles.includes(examTitle)) {
+        record.examTitles = [...record.examTitles, examTitle];
       }
       record.totalScoreAccumulated = (record.totalScoreAccumulated || 0) + score;
       record.totalTimeSpentSeconds = (record.totalTimeSpentSeconds || 0) + timeSpentSeconds;
@@ -2023,7 +2209,7 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
         userEmail,
         userSchool,
         examsCompletedCount: 1,
-        examTitles: [examTitle],
+        examTitles: examTitle ? [examTitle] : [],
         totalScoreAccumulated: score,
         totalTimeSpentSeconds: timeSpentSeconds,
         attended: true,
@@ -2032,75 +2218,130 @@ Vui lòng truy cập ngay vào hệ thống để bắt đầu làm bài và n�
       allRecords.push(record);
     }
 
-    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(allRecords));
-    window.dispatchEvent(new CustomEvent('vact_attendance_updated'));
+    try {
+      localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(allRecords));
+    } catch {}
+    CloudSyncService.saveAttendancePresenceToCloud(record).catch(() => {});
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vact_attendance_updated'));
+    }
     return record;
   },
 
   getRawAttendanceRecords(): DailyAttendanceRecord[] {
+    let local: DailyAttendanceRecord[] = [];
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.ATTENDANCE);
-      return raw ? JSON.parse(raw) : [];
+      local = raw ? JSON.parse(raw) : [];
     } catch {
-      return [];
+      local = [];
     }
+    const merged = new Map<string, DailyAttendanceRecord>();
+    for (const r of cloudAttendanceCache) {
+      if (r && r.id) merged.set(r.id, r);
+    }
+    for (const r of local) {
+      if (!r || !r.id) continue;
+      const existing = merged.get(r.id);
+      if (!existing) {
+        merged.set(r.id, r);
+      } else {
+        merged.set(r.id, {
+          ...existing,
+          ...r,
+          userEmail: r.userEmail || existing.userEmail,
+          examsCompletedCount: Math.max(existing.examsCompletedCount || 0, r.examsCompletedCount || 0),
+          lastActiveAt: Math.max(existing.lastActiveAt || 0, r.lastActiveAt || 0),
+          examTitles: Array.from(new Set([...(existing.examTitles || []), ...(r.examTitles || [])])),
+          attended: Boolean(existing.attended || r.attended),
+        });
+      }
+    }
+    return Array.from(merged.values());
   },
 
   getDailyAttendance(dateStr?: string): DailyAttendanceRecord[] {
     const targetDate = dateStr || this.getTodayDateString();
-    return this.getRawAttendanceRecords().filter((r) => r.date === targetDate);
+    return this.getRawAttendanceRecords().filter((r) => (r.date || r.dateStr) === targetDate);
   },
 
-  getAllUsersAttendance(dateStr?: string): { user: User; record?: DailyAttendanceRecord; attended: boolean }[] {
+  getUnifiedAttendanceRows(dateStr?: string): UnifiedAttendanceRow[] {
     const targetDate = dateStr || this.getTodayDateString();
-    const users = this.getUsers().filter((u) => u.role === 'user');
-    const dayRecords = this.getDailyAttendance(targetDate);
-    const recordMap = new Map(dayRecords.map((r) => [r.userId, r]));
-
-    return users.map((user) => {
-      const rec = recordMap.get(user.id);
-      return {
-        user,
-        record: rec,
-        attended: Boolean(rec && rec.examsCompletedCount > 0),
-      };
+    return buildUnifiedAttendanceRows({
+      users: this.getUsers(),
+      attempts: this.getAttempts(),
+      attendanceRecords: this.getRawAttendanceRecords(),
+      dateStr: targetDate,
     });
   },
 
+  getAllUsersAttendance(
+    dateStr?: string
+  ): { user: User; record?: DailyAttendanceRecord; attended: boolean; status?: 'completed' | 'active' | 'absent'; examsCompletedCount?: number }[] {
+    return this.getUnifiedAttendanceRows(dateStr).map((row) => ({
+      user: row.user,
+      record: row.record || undefined,
+      attended: row.attended,
+      status: row.status,
+      examsCompletedCount: row.examsCompletedCount,
+    }));
+  },
+
   getUserAttendanceStreak(userId: string): number {
-    const records = this.getRawAttendanceRecords().filter((r) => r.userId === userId && r.examsCompletedCount > 0);
-    if (records.length === 0) return 0;
-
-    const uniqueDates = Array.from(new Set(records.map((r) => r.date))).sort().reverse();
-    const today = this.getTodayDateString();
-
-    let streak = 0;
-    const expectedDate = new Date();
-    // If not attended today yet, check if yesterday was attended to preserve streak
-    if (!uniqueDates.includes(today)) {
-      expectedDate.setDate(expectedDate.getDate() - 1);
-    }
-
-    for (const dStr of uniqueDates) {
-      const checkY = expectedDate.getFullYear();
-      const checkM = String(expectedDate.getMonth() + 1).padStart(2, '0');
-      const checkD = String(expectedDate.getDate()).padStart(2, '0');
-      const checkStr = `${checkY}-${checkM}-${checkD}`;
-
-      if (dStr === checkStr) {
-        streak++;
-        expectedDate.setDate(expectedDate.getDate() - 1);
-      } else {
-        break;
+    const activeDates: string[] = [];
+    for (const r of this.getRawAttendanceRecords()) {
+      if (r.userId === userId && (r.attended || r.examsCompletedCount > 0)) {
+        const d = r.date || r.dateStr;
+        if (d) activeDates.push(d);
       }
     }
-    return streak;
+    for (const att of this.getAttempts()) {
+      if (att.userId === userId && att.submittedAt) {
+        activeDates.push(toVietnamDateString(att.submittedAt));
+      }
+    }
+    return computeAttendanceStreak(activeDates, this.getTodayDateString());
   },
 
   getUserAttendanceHistory(userId: string): DailyAttendanceRecord[] {
-    return this.getRawAttendanceRecords()
-      .filter((r) => r.userId === userId)
-      .sort((a, b) => b.date.localeCompare(a.date));
+    const records = this.getRawAttendanceRecords().filter((r) => r.userId === userId);
+    const byDate = new Map<string, DailyAttendanceRecord>();
+    for (const r of records) {
+      const d = r.date || r.dateStr || '';
+      if (d) byDate.set(d, r);
+    }
+    for (const att of this.getAttempts()) {
+      if (att.userId !== userId || !att.submittedAt) continue;
+      const d = toVietnamDateString(att.submittedAt);
+      const prev = byDate.get(d);
+      if (prev) {
+        const titles = new Set(prev.examTitles || []);
+        if (att.examTitle) titles.add(att.examTitle);
+        byDate.set(d, {
+          ...prev,
+          attended: true,
+          examsCompletedCount: Math.max(prev.examsCompletedCount || 0, 1),
+          examTitles: Array.from(titles),
+          lastActiveAt: Math.max(prev.lastActiveAt || 0, att.submittedAt),
+        });
+      } else {
+        byDate.set(d, {
+          id: `${userId}_${d}`,
+          date: d,
+          userId,
+          userName: att.userName,
+          userEmail: att.userEmail,
+          userSchool: att.userSchool,
+          attended: true,
+          examsCompletedCount: 1,
+          examTitles: att.examTitle ? [att.examTitle] : [],
+          totalScoreAccumulated: att.score,
+          totalTimeSpentSeconds: att.timeSpentSeconds,
+          lastActiveAt: att.submittedAt,
+        });
+      }
+    }
+    return Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
   },
 
   sendStudyReminder(adminEmail: string, targetUserId: string, customMessage?: string): ExamNotification {

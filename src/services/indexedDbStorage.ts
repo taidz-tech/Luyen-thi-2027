@@ -4,19 +4,21 @@
  * backward-compatible with legacy base64 pdfDataUrl entries.
  */
 
-import { StudyDocument, Exam } from '../types';
+import { StudyDocument, Exam, ExamAttempt } from '../types';
 
 const DB_NAME = 'VACT_APP_STORAGE_DB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_DOCS = 'documents_store';
 const STORE_PDFS = 'pdf_binaries_store';
 const STORE_EXAMS = 'exams_store';
+const STORE_ATTEMPTS = 'attempts_store';
 
 // In-memory instant caches
 const memoryPdfUrlCache = new Map<string, string>(); // docId -> blob: URL or data: URL
 const memoryPdfBlobCache = new Map<string, Blob>();
 const memoryDocCache = new Map<string, StudyDocument>();
 const memoryExamCache = new Map<string, Exam>();
+const memoryAttemptCache = new Map<string, ExamAttempt>();
 
 class IndexedDbStorageService {
   private dbPromise: Promise<IDBDatabase> | null = null;
@@ -42,6 +44,9 @@ class IndexedDbStorageService {
         }
         if (!db.objectStoreNames.contains(STORE_EXAMS)) {
           db.createObjectStore(STORE_EXAMS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_ATTEMPTS)) {
+          db.createObjectStore(STORE_ATTEMPTS, { keyPath: 'id' });
         }
       };
 
@@ -281,6 +286,63 @@ class IndexedDbStorageService {
       return docs;
     } catch {
       return Array.from(memoryDocCache.values());
+    }
+  }
+
+  // ==================== FULL EXAM ATTEMPTS (MC + ESSAY) ====================
+
+  async saveAttempt(attempt: ExamAttempt): Promise<void> {
+    if (!attempt || !attempt.id) return;
+    memoryAttemptCache.set(attempt.id, attempt);
+    try {
+      const db = await this.getDb();
+      const tx = db.transaction(STORE_ATTEMPTS, 'readwrite');
+      tx.objectStore(STORE_ATTEMPTS).put(attempt);
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(new Error('Transaction aborted'));
+      });
+    } catch (err) {
+      console.warn('IndexedDB saveAttempt error, preserved in memory:', err);
+    }
+  }
+
+  async getAttempt(id: string): Promise<ExamAttempt | null> {
+    if (memoryAttemptCache.has(id)) return memoryAttemptCache.get(id)!;
+    try {
+      const db = await this.getDb();
+      const tx = db.transaction(STORE_ATTEMPTS, 'readonly');
+      const req = tx.objectStore(STORE_ATTEMPTS).get(id);
+      const res = await new Promise<ExamAttempt | null>((resolve) => {
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+      if (res) {
+        memoryAttemptCache.set(id, res);
+        return res;
+      }
+    } catch (err) {
+      console.warn('IndexedDB getAttempt error:', err);
+    }
+    return null;
+  }
+
+  async getAllAttempts(): Promise<ExamAttempt[]> {
+    try {
+      const db = await this.getDb();
+      const tx = db.transaction(STORE_ATTEMPTS, 'readonly');
+      const req = tx.objectStore(STORE_ATTEMPTS).getAll();
+      const list = await new Promise<ExamAttempt[]>((resolve) => {
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      for (const a of list) {
+        if (a && a.id) memoryAttemptCache.set(a.id, a);
+      }
+      return list;
+    } catch {
+      return Array.from(memoryAttemptCache.values());
     }
   }
 }

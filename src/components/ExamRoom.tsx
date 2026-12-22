@@ -391,6 +391,13 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
               ...prevEssay,
               aiGraded: true,
               gradingStandard: evalResult.gradingStandard,
+              essayCategory: evalResult.essayCategory,
+              nlvhGenre: evalResult.nlvhGenre,
+              rubricBadge: evalResult.rubricBadge,
+              rubricUpdatedAt: evalResult.rubricUpdatedAt,
+              rubricSources: evalResult.rubricSources,
+              strengths: evalResult.strengths,
+              improvements: evalResult.improvements,
               scoreAwarded: evalResult.scoreAwarded,
               feedback: evalResult.feedbackSummary,
               transcription: evalResult.transcribedText,
@@ -1619,13 +1626,23 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                         {!essayGradingLoading && essayVal.aiGraded && (
                           <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                                Đã Chấm Điểm •{' '}
-                                {essayVal.gradingStandard === 'file_key'
-                                  ? 'Đối chiếu đáp án & barem gốc'
-                                  : 'Chuẩn Bộ GD&ĐT & SGK mới'}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                  Đã Chấm Điểm
+                                </span>
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35">
+                                  {essayVal.rubricBadge ||
+                                    (essayVal.gradingStandard === 'file_key'
+                                      ? 'Đối chiếu đáp án & barem gốc'
+                                      : 'Chuẩn Bộ GD&ĐT & SGK mới')}
+                                </span>
+                                {essayVal.rubricUpdatedAt && (
+                                  <span className={`text-[10px] ${isPaper ? 'text-slate-600' : 'text-slate-400'}`}>
+                                    Cập nhật: {new Date(essayVal.rubricUpdatedAt).toLocaleDateString('vi-VN')}
+                                  </span>
+                                )}
+                              </div>
                               <span className="px-3 py-1 rounded-xl bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 font-extrabold text-sm border border-emerald-500/40">
                                 {essayVal.scoreAwarded} / {currentQ.maxPoints} Điểm
                               </span>
@@ -1649,6 +1666,37 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                                       {ss.pointsAwarded}/{ss.maxPoints}đ
                                     </span>
                                   </div>
+                                ))}
+                              </div>
+                            )}
+                            {((essayVal.strengths && essayVal.strengths.length > 0) ||
+                              (essayVal.improvements && essayVal.improvements.length > 0)) && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-emerald-500/20 text-xs">
+                                {essayVal.strengths && essayVal.strengths.length > 0 && (
+                                  <div className="rounded-xl p-2.5 bg-emerald-500/10 border border-emerald-500/25">
+                                    <div className="font-bold text-emerald-700 dark:text-emerald-300 mb-1">Điểm mạnh</div>
+                                    <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                                      {essayVal.strengths.map((s, i) => <li key={i}>{s}</li>)}
+                                    </ul>
+                                  </div>
+                                )}
+                                {essayVal.improvements && essayVal.improvements.length > 0 && (
+                                  <div className="rounded-xl p-2.5 bg-amber-500/10 border border-amber-500/25">
+                                    <div className="font-bold text-amber-800 dark:text-amber-300 mb-1">Góp ý cải thiện</div>
+                                    <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                                      {essayVal.improvements.map((s, i) => <li key={i}>{s}</li>)}
+                                    </ul>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {Array.isArray(essayVal.rubricSources) && essayVal.rubricSources.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-2 text-[10px] pt-1 opacity-80">
+                                <span className="font-semibold">Nguồn GD&ĐT:</span>
+                                {essayVal.rubricSources.slice(0, 3).map((src, si) => (
+                                  <a key={si} href={src.url} target="_blank" rel="noopener noreferrer" className="underline hover:text-amber-500">
+                                    {src.title || src.url}
+                                  </a>
                                 ))}
                               </div>
                             )}

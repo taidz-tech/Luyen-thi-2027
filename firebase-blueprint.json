@@ -127,9 +127,45 @@
         "submittedAt": { "type": "number" },
         "officialLeaderboardUnlockAt": { "type": "number" },
         "isPublicLeaderboard": { "type": "boolean" },
+        "hasEssay": { "type": "boolean" },
+        "essayCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "examId", "examTitle", "examType", "category", "subject", "userId", "userName", "score", "maxScore", "timeSpentSeconds", "submittedAt", "isPublicLeaderboard", "createdAt"]
+    },
+    "AttemptDetailRecord": {
+      "title": "AttemptDetailRecord",
+      "description": "Private full submission details (objective answers, typed essays, handwritten photos within size limit, OCR, AI grading rubric & feedback) readable only by the student owner or admin.",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "answers": { "type": "object" },
+        "breakdown": { "type": "array" },
+        "imagesTruncated": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attemptId", "userId", "answers", "breakdown", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily student attendance and study presence record synced across devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userSchool": { "type": "string", "maxLength": 180 },
+        "attended": { "type": "boolean" },
+        "examsCompletedCount": { "type": "number" },
+        "examTitles": { "type": "array" },
+        "totalScoreAccumulated": { "type": "number" },
+        "totalTimeSpentSeconds": { "type": "number" },
+        "lastActiveAt": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "userId", "userName", "attended", "examsCompletedCount", "lastActiveAt", "updatedAt"]
     },
     "ExamScheduleRecord": {
       "title": "ExamScheduleRecord",
@@ -178,6 +214,14 @@
     "/attempts/{attemptId}": {
       "schema": { "$ref": "#/entities/ExamAttemptRecord" },
       "description": "Student exam attempts and leaderboard scores (PII-free)."
+    },
+    "/attempts/{attemptId}/details/{detailId}": {
+      "schema": { "$ref": "#/entities/AttemptDetailRecord" },
+      "description": "Full private MC and Essay submission details readable only by owner or admin."
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Cross-device daily attendance and study presence records."
     },
     "/schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/ExamScheduleRecord" },

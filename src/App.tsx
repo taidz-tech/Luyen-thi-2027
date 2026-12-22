@@ -193,6 +193,24 @@ export default function App() {
         }
       });
 
+    // Record daily student presence across devices (never marks admin as student)
+    if (currentUser.role === 'user') {
+      StorageService.recordDailyPresence(currentUser);
+    }
+
+    // For Admin, fetch complete cross-device attempts & attendance history
+    if (currentUser.role === 'admin') {
+      Promise.all([
+        CloudSyncService.fetchAllAttemptsForAdmin(),
+        CloudSyncService.fetchAttendanceForAdmin(),
+      ])
+        .then(([cloudAtts, cloudAttRecs]) => {
+          if (cloudAtts.length > 0) StorageService.mergeCloudAttempts(cloudAtts);
+          if (cloudAttRecs.length > 0) StorageService.mergeCloudAttendance(cloudAttRecs);
+        })
+        .catch(() => {});
+    }
+
     return () => {
       unsubExams();
       unsubDocs();
@@ -239,13 +257,16 @@ export default function App() {
 
   // Start taking an exam
   const handleSelectExam = (exam: Exam) => {
+    if (currentUser && currentUser.role === 'user') {
+      StorageService.recordDailyPresence(currentUser, exam.title);
+    }
     setActiveExam(exam);
   };
 
   const handleSelectExamById = (examId: string) => {
     const found = exams.find((e) => e.id === examId);
     if (found) {
-      setActiveExam(found);
+      handleSelectExam(found);
     }
   };
 
@@ -312,15 +333,17 @@ export default function App() {
         />
       ) : activeExam ? (
         /* Test Room */
-        <ExamRoom
-          exam={activeExam}
-          currentUser={currentUser}
-          onExit={() => setActiveExam(null)}
-          onSubmitExam={handleSubmitExam}
-        />
+        <div className="app-theme-shell">
+          <ExamRoom
+            exam={activeExam}
+            currentUser={currentUser}
+            onExit={() => setActiveExam(null)}
+            onSubmitExam={handleSubmitExam}
+          />
+        </div>
       ) : (
         /* Main Portal */
-        <div className="relative z-10 flex flex-col min-h-screen">
+        <div className="app-theme-shell relative z-10 flex flex-col min-h-screen">
           <Header
             currentUser={currentUser}
             currentView={currentView}
@@ -489,78 +512,90 @@ export default function App() {
 
       {/* Result Modal if active */}
       {activeResultAttempt && (
-        <ResultModal
-          attempt={activeResultAttempt}
-          exam={
-            exams.find((e) => e.id === activeResultAttempt.examId) || {
-              id: activeResultAttempt.examId,
-              title: activeResultAttempt.examTitle,
-              category: activeResultAttempt.category,
-              subject: activeResultAttempt.subject,
-              examType: activeResultAttempt.examType,
-              timeMinutes: 45,
-              totalPoints: activeResultAttempt.category === 'vact' ? 1200 : 10.0,
-              description: '',
-              questions: [],
-              createdBy: '',
-              createdAt: Date.now(),
+        <div className="app-theme-shell">
+          <ResultModal
+            attempt={activeResultAttempt}
+            exam={
+              exams.find((e) => e.id === activeResultAttempt.examId) || {
+                id: activeResultAttempt.examId,
+                title: activeResultAttempt.examTitle,
+                category: activeResultAttempt.category,
+                subject: activeResultAttempt.subject,
+                examType: activeResultAttempt.examType,
+                timeMinutes: 45,
+                totalPoints: activeResultAttempt.category === 'vact' ? 1200 : 10.0,
+                description: '',
+                questions: [],
+                createdBy: '',
+                createdAt: Date.now(),
+              }
             }
-          }
-          onRetake={() => {
-            const found = exams.find((e) => e.id === activeResultAttempt.examId);
-            setActiveResultAttempt(null);
-            if (found) setActiveExam(found);
-          }}
-          onGoHome={() => setActiveResultAttempt(null)}
-          onViewLeaderboard={() => {
-            setActiveResultAttempt(null);
-            setCurrentView('leaderboard');
-          }}
-        />
+            onRetake={() => {
+              const found = exams.find((e) => e.id === activeResultAttempt.examId);
+              setActiveResultAttempt(null);
+              if (found) setActiveExam(found);
+            }}
+            onGoHome={() => setActiveResultAttempt(null)}
+            onViewLeaderboard={() => {
+              setActiveResultAttempt(null);
+              setCurrentView('leaderboard');
+            }}
+          />
+        </div>
       )}
 
       {/* 2027 AI Suite Modals */}
       {showKnowledgeGraph && currentUser && (
-        <KnowledgeGraphModal
-          currentUser={currentUser}
-          onClose={() => setShowKnowledgeGraph(false)}
-          onStartCustomExam={(customExam) => {
-            setShowKnowledgeGraph(false);
-            setActiveExam(customExam);
-          }}
-        />
+        <div className="app-theme-shell">
+          <KnowledgeGraphModal
+            currentUser={currentUser}
+            onClose={() => setShowKnowledgeGraph(false)}
+            onStartCustomExam={(customExam) => {
+              setShowKnowledgeGraph(false);
+              setActiveExam(customExam);
+            }}
+          />
+        </div>
       )}
 
       {showErrorNotebook && currentUser && (
-        <ErrorNotebookModal
-          currentUser={currentUser}
-          onClose={() => setShowErrorNotebook(false)}
-          onStartCustomExam={(customExam) => {
-            setShowErrorNotebook(false);
-            setActiveExam(customExam);
-          }}
-        />
+        <div className="app-theme-shell">
+          <ErrorNotebookModal
+            currentUser={currentUser}
+            onClose={() => setShowErrorNotebook(false)}
+            onStartCustomExam={(customExam) => {
+              setShowErrorNotebook(false);
+              setActiveExam(customExam);
+            }}
+          />
+        </div>
       )}
 
       {showVisionTutor && currentUser && (
-        <VisionTutorModal
-          currentUser={currentUser}
-          onClose={() => setShowVisionTutor(false)}
-        />
+        <div className="app-theme-shell">
+          <VisionTutorModal
+            currentUser={currentUser}
+            onClose={() => setShowVisionTutor(false)}
+          />
+        </div>
       )}
 
       {showAttendanceModal && currentUser && (
-        <AttendanceModal
-          currentUser={currentUser}
-          onClose={() => setShowAttendanceModal(false)}
-        />
+        <div className="app-theme-shell">
+          <AttendanceModal
+            currentUser={currentUser}
+            onClose={() => setShowAttendanceModal(false)}
+          />
+        </div>
       )}
 
       {showScheduleSettings && (
-        <ExamScheduleSettingsModal
-          onClose={() => setShowScheduleSettings(false)}
-          onSaved={refreshData}
-        />
+        <div className="app-theme-shell">
+          <ExamScheduleSettingsModal
+            onClose={() => setShowScheduleSettings(false)}
+            onSaved={refreshData}
+          />
+        </div>
       )}
     </div>
   );

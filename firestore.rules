@@ -160,7 +160,8 @@ service cloud.firestore {
           'id', 'examId', 'examTitle', 'examType', 'category', 'subject',
           'userId', 'userName', 'userSchool', 'score', 'maxScore',
           'rawScore', 'maxPossibleScore', 'timeSpentSeconds', 'submittedAt',
-          'officialLeaderboardUnlockAt', 'isPublicLeaderboard', 'createdAt'
+          'officialLeaderboardUnlockAt', 'isPublicLeaderboard',
+          'hasEssay', 'essayCount', 'createdAt'
         ])
         && data.id is string && data.id == attemptId && isValidId(data.id)
         && data.examId is string && isValidId(data.examId)
@@ -178,8 +179,42 @@ service cloud.firestore {
         && data.timeSpentSeconds is number && data.timeSpentSeconds >= 0 && data.timeSpentSeconds <= 86400
         && data.submittedAt is number
         && (!('officialLeaderboardUnlockAt' in data) || data.officialLeaderboardUnlockAt is number)
+        && (!('hasEssay' in data) || data.hasEssay is bool)
+        && (!('essayCount' in data) || (data.essayCount is number && data.essayCount >= 0 && data.essayCount <= 100))
         && data.isPublicLeaderboard is bool
         && data.createdAt is timestamp;
+    }
+
+    function isValidAttemptDetail(data, attemptId) {
+      return data.keys().hasAll(['attemptId', 'userId', 'answers', 'breakdown', 'updatedAt'])
+        && data.keys().hasOnly(['attemptId', 'userId', 'answers', 'breakdown', 'imagesTruncated', 'updatedAt'])
+        && data.attemptId is string && data.attemptId == attemptId && isValidId(data.attemptId)
+        && data.userId is string && isValidId(data.userId)
+        && data.answers is map
+        && data.breakdown is list && data.breakdown.size() <= 200
+        && (!('imagesTruncated' in data) || data.imagesTruncated is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data, recordId) {
+      return data.keys().hasAll(['id', 'date', 'userId', 'userName', 'attended', 'examsCompletedCount', 'lastActiveAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'date', 'userId', 'userName', 'userSchool', 'attended',
+          'examsCompletedCount', 'examTitles', 'totalScoreAccumulated',
+          'totalTimeSpentSeconds', 'lastActiveAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == recordId && isValidId(data.id)
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.userId is string && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && (!('userSchool' in data) || (data.userSchool is string && data.userSchool.size() <= 180))
+        && data.attended is bool
+        && data.examsCompletedCount is number && data.examsCompletedCount >= 0 && data.examsCompletedCount <= 500
+        && (!('examTitles' in data) || (data.examTitles is list && data.examTitles.size() <= 100))
+        && (!('totalScoreAccumulated' in data) || data.totalScoreAccumulated is number)
+        && (!('totalTimeSpentSeconds' in data) || data.totalTimeSpentSeconds is number)
+        && data.lastActiveAt is number
+        && data.updatedAt is timestamp;
     }
 
     function isValidSchedule(data, scheduleId) {
@@ -372,6 +407,56 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && isAdmin();
       allow delete: if isValidId(attemptId) && isAdmin();
+
+      // Private Full Submission Details (ALL MC/TF/SA + Essay text/photo/AI feedback)
+      match /details/{detailId} {
+        allow get: if isValidId(attemptId) && isValidId(detailId) && (
+          isAdmin() || (
+            isSignedIn() && (
+              (resource != null && existing().userId == request.auth.uid) ||
+              (exists(/databases/$(database)/documents/attempts/$(attemptId))
+                && get(/databases/$(database)/documents/attempts/$(attemptId)).data.userId == request.auth.uid)
+            )
+          )
+        );
+        allow list: if isValidId(attemptId) && isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(attemptId)
+          && isValidId(detailId)
+          && detailId == 'submission'
+          && isValidAttemptDetail(incoming(), attemptId)
+          && incoming().userId == request.auth.uid
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(attemptId)
+          && isValidId(detailId)
+          && isValidAttemptDetail(incoming(), attemptId)
+          && incoming().attemptId == existing().attemptId
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && (isAdmin() || isOwner(existing().userId));
+        allow delete: if isValidId(attemptId) && isValidId(detailId) && isAdmin();
+      }
+    }
+
+    // Cross-Device Daily Attendance & Study Presence Records (PII-Free)
+    match /attendance/{recordId} {
+      allow get: if isValidId(recordId) && (
+        isAdmin() || (isSignedIn() && resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(recordId)
+        && isValidAttendance(incoming(), recordId)
+        && incoming().userId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(recordId)
+        && isValidAttendance(incoming(), recordId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && (isAdmin() || isOwner(existing().userId));
+      allow delete: if isValidId(recordId) && isAdmin();
     }
 
     // Shared Official Exam Countdown Schedules
