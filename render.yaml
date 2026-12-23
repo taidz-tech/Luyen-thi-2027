@@ -3,7 +3,7 @@ services:
     name: thptqg-vact-2027-academy
     runtime: node
     plan: free
-    buildCommand: npm install --legacy-peer-deps && npm run build
+    buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
     startCommand: npx tsx server.ts
     envVars:
       - key: NODE_ENV
