@@ -46,8 +46,8 @@ import {
 dotenv.config();
 
 import {
-  AiProviderKey,
-  AiTierKey,
+  type AiProviderKey,
+  type AiTierKey,
   CACHE_TTL_MS,
   callGeminiWithBackoff,
   generateExamContent,
