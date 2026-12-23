@@ -24,6 +24,8 @@ import { VisionTutorModal } from './components/VisionTutorModal';
 import { DocumentLibrary } from './components/DocumentLibrary';
 import { AttendanceModal } from './components/AttendanceModal';
 import { ExamScheduleSettingsModal } from './components/ExamScheduleSettingsModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { StudyWithMeModal } from './components/StudyWithMeModal';
 import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import firestoreRulesRaw from '../firestore.rules?raw';
 import { useTheme } from './utils/theme';
@@ -49,6 +51,7 @@ export default function App() {
   const [showVisionTutor, setShowVisionTutor] = useState(false);
   const [showAttendanceModal, setShowAttendanceModal] = useState(false);
   const [showScheduleSettings, setShowScheduleSettings] = useState(false);
+  const [showStudyWithMe, setShowStudyWithMe] = useState(false);
 
   // Active taking exam
   const [activeExam, setActiveExam] = useState<Exam | null>(null);
@@ -273,11 +276,19 @@ export default function App() {
   // Submit exam and grade
   const handleSubmitExam = (
     answers: Record<string, StudentAnswerValue>,
-    timeSpentSeconds: number
+    timeSpentSeconds: number,
+    meta?: { questionTimings?: Record<string, number>; tabSwitchCount?: number }
   ) => {
     if (!activeExam || !currentUser) return;
 
     const grading = StorageService.gradeExam(activeExam, answers);
+    const timings = meta?.questionTimings;
+    const enrichedBreakdown = timings
+      ? grading.breakdown.map((b) => ({
+          ...b,
+          timeSpentSeconds: timings[b.questionId] ?? b.timeSpentSeconds,
+        }))
+      : grading.breakdown;
 
     const isOfficial = activeExam.examType === 'official';
     const now = Date.now();
@@ -300,7 +311,11 @@ export default function App() {
       timeSpentSeconds,
       submittedAt: now,
       answers,
-      breakdown: grading.breakdown,
+      breakdown: enrichedBreakdown,
+      ...(timings && Object.keys(timings).length > 0 ? { questionTimings: timings } : {}),
+      ...(typeof meta?.tabSwitchCount === 'number' && meta.tabSwitchCount > 0
+        ? { tabSwitchCount: meta.tabSwitchCount }
+        : {}),
       officialLeaderboardUnlockAt: isOfficial ? now + 5 * 60 * 1000 : now,
       motivationalFeedback: grading.motivationalFeedback,
     };
@@ -358,6 +373,7 @@ export default function App() {
             onOpenErrorNotebook={() => setShowErrorNotebook(true)}
             onOpenVisionTutor={() => setShowVisionTutor(true)}
             onOpenAttendance={() => setShowAttendanceModal(true)}
+            onOpenStudyWithMe={() => setShowStudyWithMe(true)}
             theme={theme}
             onToggleTheme={toggleTheme}
           />
@@ -597,6 +613,17 @@ export default function App() {
           />
         </div>
       )}
+
+      {showStudyWithMe && currentUser && (
+        <div className="app-theme-shell">
+          <StudyWithMeModal
+            currentUser={currentUser}
+            onClose={() => setShowStudyWithMe(false)}
+          />
+        </div>
+      )}
+
+      <OfflineIndicator />
     </div>
   );
 }

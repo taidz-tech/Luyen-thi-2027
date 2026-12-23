@@ -148,6 +148,7 @@ export interface QuestionResultBreakdown {
   isFullyCorrect: boolean;
   explanation: string;
   userAnswer: StudentAnswerValue;
+  timeSpentSeconds?: number;
 }
 
 export interface ExamAttempt {
@@ -174,6 +175,8 @@ export interface ExamAttempt {
   hasEssay?: boolean;
   essayCount?: number;
   hasFullDetails?: boolean;
+  questionTimings?: Record<string, number>;
+  tabSwitchCount?: number;
   motivationalFeedback?: {
     tier: 'excellent' | 'good' | 'effort';
     title: string;
@@ -214,6 +217,10 @@ export const STANDARD_SUBJECTS = [
 
 export type StandardSubject = typeof STANDARD_SUBJECTS[number];
 
+export type SrsRating = 'forgot' | 'hard' | 'good' | 'easy';
+
+export type CognitiveLevel = 'nhan_biet' | 'thong_hieu' | 'van_dung' | 'van_dung_cao';
+
 export interface ErrorNotebookItem {
   id: string;
   userId: string;
@@ -226,6 +233,17 @@ export interface ErrorNotebookItem {
   trapsAnalysis?: string;
   addedAt: number;
   resolved?: boolean;
+  // SM-2 Spaced Repetition System fields
+  mastered?: boolean; // When reviewed & answered correctly, permanently skipped
+  masteredAt?: number;
+  nextReviewDate?: number; // epoch ms
+  interval?: number; // days
+  easeFactor?: number; // default 2.5
+  repetitions?: number;
+  lastReviewedAt?: number;
+  lastRating?: SrsRating;
+  cognitiveLevel?: CognitiveLevel;
+  avgTimeSeconds?: number;
 }
 
 export interface KnowledgeTopic {
@@ -238,6 +256,20 @@ export interface KnowledgeTopic {
   correctCount: number;
   weaknessLevel: 'weak' | 'moderate' | 'strong';
   recommendedAction: string;
+  avgTimeSeconds?: number;
+  cognitiveBreakdown?: Record<CognitiveLevel, { correct: number; total: number }>;
+}
+
+export interface StudySessionRecord {
+  id: string;
+  userId: string;
+  date: string; // YYYY-MM-DD (Vietnam time)
+  preset: '25_5' | '50_10';
+  focusMinutes: number;
+  subject?: string;
+  completed: boolean;
+  startedAt: number;
+  endedAt: number;
 }
 
 export interface DocumentPage {

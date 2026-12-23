@@ -9,18 +9,29 @@ import {
 } from '../utils/examSubjectAndEssay';
 import { MathText } from './MathText';
 import { MathDiagram } from './MathDiagram';
+import { QuestionNavigator } from './exam/QuestionNavigator';
+import { ExamConfirmModals } from './exam/ExamConfirmModals';
+import { Casio580Modal } from './exam/casio580/Casio580Modal';
+import { ScratchpadOverlay } from './exam/ScratchpadOverlay';
+import { FocusModeBar } from './exam/FocusModeBar';
+import { useQuestionTimer } from '../hooks/useQuestionTimer';
+import { useExamFocusMode } from '../hooks/useExamFocusMode';
 import { 
   Clock, ArrowLeft, ArrowRight, Flag, CheckCircle2, XCircle, AlertTriangle, 
   Upload, Sparkles, Send, Brain, RefreshCw, Check, ShieldAlert, Infinity as InfinityIcon,
   Layers, BookOpen, ChevronDown, ChevronUp, Type, FileText, Lock, Flame, Zap, MessageSquare, Pin,
-  Sun, Moon, ThumbsUp, ThumbsDown, PenLine, Camera
+  Sun, Moon, ThumbsUp, ThumbsDown, PenLine, Camera, Calculator
 } from 'lucide-react';
 
 interface ExamRoomProps {
   exam: Exam;
   currentUser: User;
   onExit: () => void;
-  onSubmitExam: (answers: Record<string, StudentAnswerValue>, timeSpentSeconds: number) => void;
+  onSubmitExam: (
+    answers: Record<string, StudentAnswerValue>,
+    timeSpentSeconds: number,
+    meta?: { questionTimings?: Record<string, number>; tabSwitchCount?: number }
+  ) => void;
 }
 
 export const ExamRoom: React.FC<ExamRoomProps> = ({
@@ -96,8 +107,15 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   const [essayGradingLoading, setEssayGradingLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Exam Room 2.0 widgets state
+  const [showCasio, setShowCasio] = useState(false);
+  const [showScratchpad, setShowScratchpad] = useState(false);
+
   const currentQ: Question = exam.questions[currentIndex];
   const totalQuestions = exam.questions.length;
+
+  const { currentQuestionSeconds, getTimingsSnapshot } = useQuestionTimer(currentQ?.id, showSubmitModal);
+  const focusMode = useExamFocusMode(!isUnlimited);
 
   const activePassage = useMemo(
     () => getActivePassageForIndex(exam.questions, currentIndex),
@@ -515,7 +533,12 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
       console.warn('Error saving error items on submit:', e);
     }
 
-    onSubmitExam(answers, timeSpent);
+    const questionTimings = getTimingsSnapshot();
+    void focusMode.exitFullscreen();
+    onSubmitExam(answers, timeSpent, {
+      questionTimings,
+      tabSwitchCount: focusMode.tabSwitchCount,
+    });
   };
 
   const hasPassage = Boolean(activePassage);
@@ -627,6 +650,53 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                 </>
               )}
             </button>
+
+            {/* Casio fx-580VN X Emulator Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowCasio((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                showCasio
+                  ? 'bg-sky-600 text-white border-sky-500 shadow'
+                  : isPaper
+                  ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+              title="Mở máy tính Casio fx-580VN X"
+              aria-label="Mở máy tính Casio fx-580VN X"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Casio 580</span>
+            </button>
+
+            {/* Scratchpad Drawing Board Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowScratchpad((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                showScratchpad
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                  : isPaper
+                  ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+              title="Mở bảng nháp trực tiếp"
+              aria-label="Mở bảng nháp trực tiếp"
+            >
+              <PenLine className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Nháp</span>
+            </button>
+
+            {/* Focus Mode Fullscreen & Tab-Switch Bar */}
+            <FocusModeBar
+              isFullscreen={focusMode.isFullscreen}
+              tabSwitchCount={focusMode.tabSwitchCount}
+              warningVisible={focusMode.warningVisible}
+              isTimed={!isUnlimited}
+              isPaper={isPaper}
+              onToggleFullscreen={focusMode.toggleFullscreen}
+              onDismissWarning={focusMode.dismissWarning}
+            />
 
             {/* Pressure Simulator Mode Toggle */}
             <button
@@ -1026,6 +1096,18 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                 </span>
                 <span className={`text-xs font-medium ${isPaper ? 'text-slate-600' : 'text-slate-400'}`}>
                   / {totalQuestions} câu
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-mono font-semibold border ${
+                    isPaper
+                      ? 'bg-slate-50 text-slate-700 border-slate-300'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700'
+                  }`}
+                  title="Thời gian thực làm câu hỏi này"
+                >
+                  <Clock className="w-3 h-3 text-sky-500" />
+                  {currentQuestionSeconds}s
                 </span>
 
                 <span
@@ -1972,285 +2054,48 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                 </button>
               )}
             </div>
-          </div>
-        </div>
-
-        {/* Question Navigator / Palette Grid (3 cols sidebar on desktop) */}
-        <div className={`lg:col-span-3 space-y-4 ${hasPassage ? 'lg:h-full lg:min-h-0 lg:overflow-y-auto' : ''}`}>
-          <div
-            className={`p-5 transition-colors ${
-              isPaper
-                ? 'bg-white border border-slate-300 rounded-2xl shadow-md text-slate-900'
-                : 'bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl shadow-xl'
-            } ${hasPassage ? '' : 'lg:sticky lg:top-[68px]'}`}
-          >
-            <div
-              className={`flex items-center justify-between mb-4 pb-3 border-b ${
-                isPaper ? 'border-slate-200' : 'border-slate-800'
-              }`}
-            >
-              <h3 className={`text-sm font-bold ${isPaper ? 'text-blue-950' : 'text-slate-200'}`}>
-                Mục Lục Câu Hỏi
-              </h3>
-              <span className={`text-xs font-mono font-bold ${isPaper ? 'text-blue-800' : 'text-amber-400'}`}>
-                {answeredCount}/{totalQuestions}
-              </span>
-            </div>
-
-            {/* Status Legend */}
-            <div
-              className={`grid grid-cols-2 gap-2 text-[10px] mb-4 pb-3 border-b ${
-                isPaper ? 'text-slate-600 border-slate-200' : 'text-slate-400 border-slate-800'
-              }`}
-            >
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                <span>Đã làm</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className={`w-2.5 h-2.5 rounded-full ${isPaper ? 'bg-slate-300' : 'bg-slate-700'}`} />
-                <span>Chưa làm</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-purple-500" />
-                <span>Đánh dấu</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className={`w-2.5 h-2.5 rounded-full border-2 ${isPaper ? 'border-blue-800' : 'border-amber-400'}`} />
-                <span>Đang chọn</span>
-              </div>
-            </div>
-
-            {/* Dynamic Section Tabs if multi-section */}
-            {exam.sections && exam.sections.length > 1 && (
-              <div className="flex items-center gap-1 overflow-x-auto pb-2 mb-3 no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => setSelectedSectionId('all')}
-                  className={`px-2 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap transition-all cursor-pointer ${
-                    selectedSectionId === 'all'
-                      ? isPaper
-                        ? 'bg-blue-900 text-white shadow-sm'
-                        : 'bg-amber-500 text-slate-950 shadow'
-                      : isPaper
-                      ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Tất cả ({totalQuestions})
-                </button>
-                {exam.sections.map((sec) => (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSectionId(sec.id);
-                      const targetIdx = exam.questions.findIndex(
-                        (q) => q.sectionId === sec.id || q.section === sec.title
-                      );
-                      if (targetIdx >= 0) setCurrentIndex(targetIdx);
-                    }}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap transition-all cursor-pointer ${
-                      selectedSectionId === sec.id
-                        ? isPaper
-                          ? 'bg-blue-900 text-white shadow-sm'
-                          : 'bg-amber-500 text-slate-950 shadow'
-                        : isPaper
-                        ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                    title={sec.title}
-                  >
-                    {sec.title.split(':')[0] || sec.title}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Grid of Question Number Buttons */}
-            <div className="grid grid-cols-5 gap-2 max-h-[360px] overflow-y-auto pr-1">
-              {exam.questions.map((q, qIndex) => {
-                const matchesSection =
-                  selectedSectionId === 'all' ||
-                  q.sectionId === selectedSectionId ||
-                  q.section === exam.sections?.find((s) => s.id === selectedSectionId)?.title;
-
-                if (!matchesSection) return null;
-                const isCurrent = qIndex === currentIndex;
-                const isAnswered = isQuestionAnswered(q);
-                const isFlagged = !!flagged[q.id];
-
-                let bgClasses = isPaper
-                  ? 'bg-slate-100 text-slate-700 border-slate-300 hover:border-blue-400'
-                  : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-500';
-                if (isAnswered) {
-                  bgClasses = isPaper
-                    ? 'bg-emerald-600 text-white border-emerald-700 font-bold'
-                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold';
-                }
-                if (isFlagged) {
-                  bgClasses = isPaper
-                    ? 'bg-purple-600 text-white border-purple-700 font-bold'
-                    : 'bg-purple-500/25 text-purple-300 border-purple-500/50 font-bold';
-                }
-                if (isCurrent) {
-                  bgClasses += isPaper
-                    ? ' ring-2 ring-blue-800 scale-105'
-                    : ' ring-2 ring-amber-400 scale-105';
-                }
-
-                const isPassageQ = Boolean(q.passageContent);
-
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => setCurrentIndex(qIndex)}
-                    className={`h-9 rounded-xl border text-xs font-medium flex items-center justify-center transition-all cursor-pointer relative ${bgClasses}`}
-                    title={`Chuyển tới câu ${qIndex + 1}${isPassageQ ? ' (Bài đọc hiểu / dữ kiện dùng chung)' : ''}`}
-                  >
-                    {qIndex + 1}
-                    {isPassageQ && (
-                      <span
-                        className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 border ${
-                          isPaper ? 'border-white' : 'border-slate-950'
-                        }`}
-                        title="Bài đọc hiểu dùng chung"
-                      />
-                    )}
-                    {isFlagged && (
-                      <span
-                        className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-purple-400 border ${
-                          isPaper ? 'border-white' : 'border-slate-950'
-                        }`}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Progress bar */}
-            <div className={`mt-5 pt-4 border-t ${isPaper ? 'border-slate-200' : 'border-slate-800'}`}>
-              <div className={`flex justify-between text-xs mb-1.5 ${isPaper ? 'text-slate-600' : 'text-slate-400'}`}>
-                <span>Tiến độ hoàn thành:</span>
-                <span className={`font-bold ${isPaper ? 'text-slate-900' : 'text-slate-200'}`}>
-                  {Math.round((answeredCount / totalQuestions) * 100)}%
-                </span>
-              </div>
-              <div className={`w-full rounded-full h-2 overflow-hidden ${isPaper ? 'bg-slate-200' : 'bg-slate-800'}`}>
-                <div
-                  className={`h-2 rounded-full transition-all duration-300 ${
-                    isPaper
-                      ? 'bg-gradient-to-r from-blue-800 to-emerald-600'
-                      : 'bg-gradient-to-r from-amber-500 to-emerald-400'
-                  }`}
-                  style={{ width: `${(answeredCount / totalQuestions) * 100}%` }}
+            {/* Inline Scratchpad Drawing Board right below the question when toggled */}
+            {showScratchpad && currentQ && (
+              <div className="mt-5">
+                <ScratchpadOverlay
+                  draftKey={`${exam.id}_${currentQ.id}`}
+                  isPaper={isPaper}
+                  onClose={() => setShowScratchpad(false)}
                 />
               </div>
-            </div>
-
-            {/* Quick Submit button on sidebar */}
-            <button
-              onClick={() => setShowSubmitModal(true)}
-              className="w-full mt-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Nộp Bài Thi Ngay</span>
-            </button>
+            )}
           </div>
         </div>
+
+        <QuestionNavigator
+          exam={exam}
+          isPaper={isPaper}
+          hasPassage={hasPassage}
+          currentIndex={currentIndex}
+          answeredCount={answeredCount}
+          totalQuestions={totalQuestions}
+          selectedSectionId={selectedSectionId}
+          flagged={flagged}
+          isQuestionAnswered={isQuestionAnswered}
+          onSelectSection={setSelectedSectionId}
+          onSelectIndex={setCurrentIndex}
+          onOpenSubmitModal={() => setShowSubmitModal(true)}
+        />
       </div>
 
-      {/* Submit Confirmation Modal */}
-      {showSubmitModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl p-6 shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
-              <AlertTriangle className="w-6 h-6" />
-            </div>
+      <ExamConfirmModals
+        showSubmitModal={showSubmitModal}
+        showExitModal={showExitModal}
+        answeredCount={answeredCount}
+        totalQuestions={totalQuestions}
+        timeDisplay={isUnlimited ? formatTimer(secondsElapsed) : formatTimer(secondsLeft)}
+        onCloseSubmit={() => setShowSubmitModal(false)}
+        onConfirmSubmit={handleSubmit}
+        onCloseExit={() => setShowExitModal(false)}
+        onConfirmExit={onExit}
+      />
 
-            <h3 className="text-lg font-bold text-center text-slate-100">
-              Xác Nhận Nộp Bài Thi?
-            </h3>
-
-            <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-2">
-              <div className="flex justify-between text-slate-300">
-                <span>Đã làm:</span>
-                <span className="font-bold text-emerald-400">
-                  {answeredCount} / {totalQuestions} câu
-                </span>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Chưa làm:</span>
-                <span className="font-bold text-rose-400">
-                  {totalQuestions - answeredCount} câu
-                </span>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Thời gian:</span>
-                <span className="font-mono font-bold text-amber-400">
-                  {isUnlimited ? formatTimer(secondsElapsed) : formatTimer(secondsLeft)}
-                </span>
-              </div>
-            </div>
-
-            {totalQuestions - answeredCount > 0 && (
-              <p className="text-xs text-amber-300/90 text-center">
-                Bạn vẫn còn {totalQuestions - answeredCount} câu chưa hoàn thành. Bạn có chắc chắn muốn nộp bài ngay bây giờ?
-              </p>
-            )}
-
-            <div className="flex gap-3 pt-2">
-              <button
-                onClick={() => setShowSubmitModal(false)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-              >
-                Làm Tiếp
-              </button>
-              <button
-                onClick={handleSubmit}
-                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-slate-950 text-xs font-bold shadow-lg shadow-emerald-500/30 cursor-pointer"
-              >
-                Đồng Ý Nộp Bài
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Exit Confirmation Modal */}
-      {showExitModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
-          <div className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-3xl p-6 shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center mx-auto">
-              <ShieldAlert className="w-6 h-6" />
-            </div>
-
-            <h3 className="text-lg font-bold text-center text-slate-100">
-              Rời Khỏi Phòng Thi?
-            </h3>
-            <p className="text-xs text-slate-400 text-center">
-              Các câu trả lời chưa nộp sẽ không được lưu vào kết quả. Bạn có chắc muốn thoát?
-            </p>
-
-            <div className="flex gap-3 pt-2">
-              <button
-                onClick={() => setShowExitModal(false)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-              >
-                Ở Lại Làm Bài
-              </button>
-              <button
-                onClick={onExit}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
-              >
-                Xác Nhận Thoát
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {showCasio && <Casio580Modal onClose={() => setShowCasio(false)} />}
     </div>
   );
 };

@@ -161,7 +161,7 @@ service cloud.firestore {
           'userId', 'userName', 'userSchool', 'score', 'maxScore',
           'rawScore', 'maxPossibleScore', 'timeSpentSeconds', 'submittedAt',
           'officialLeaderboardUnlockAt', 'isPublicLeaderboard',
-          'hasEssay', 'essayCount', 'createdAt'
+          'hasEssay', 'essayCount', 'tabSwitchCount', 'createdAt'
         ])
         && data.id is string && data.id == attemptId && isValidId(data.id)
         && data.examId is string && isValidId(data.examId)
@@ -181,18 +181,41 @@ service cloud.firestore {
         && (!('officialLeaderboardUnlockAt' in data) || data.officialLeaderboardUnlockAt is number)
         && (!('hasEssay' in data) || data.hasEssay is bool)
         && (!('essayCount' in data) || (data.essayCount is number && data.essayCount >= 0 && data.essayCount <= 100))
+        && (!('tabSwitchCount' in data) || (data.tabSwitchCount is number && data.tabSwitchCount >= 0 && data.tabSwitchCount <= 999))
         && data.isPublicLeaderboard is bool
         && data.createdAt is timestamp;
     }
 
     function isValidAttemptDetail(data, attemptId) {
       return data.keys().hasAll(['attemptId', 'userId', 'answers', 'breakdown', 'updatedAt'])
-        && data.keys().hasOnly(['attemptId', 'userId', 'answers', 'breakdown', 'imagesTruncated', 'updatedAt'])
+        && data.keys().hasOnly(['attemptId', 'userId', 'answers', 'breakdown', 'imagesTruncated', 'questionTimings', 'updatedAt'])
         && data.attemptId is string && data.attemptId == attemptId && isValidId(data.attemptId)
         && data.userId is string && isValidId(data.userId)
         && data.answers is map
         && data.breakdown is list && data.breakdown.size() <= 200
         && (!('imagesTruncated' in data) || data.imagesTruncated is bool)
+        && (!('questionTimings' in data) || data.questionTimings is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudySession(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'date', 'durationMinutes', 'mode',
+          'subject', 'completed', 'startedAt', 'endedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'date', 'durationMinutes', 'mode',
+          'subject', 'completed', 'startedAt', 'endedAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == recordId && isValidId(data.id)
+        && data.userId is string && isValidId(data.userId)
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 480
+        && data.mode is string && data.mode in ['25_5', '50_10']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.completed is bool
+        && data.startedAt is number
+        && data.endedAt is number
         && data.updatedAt is timestamp;
     }
 
@@ -477,6 +500,27 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isValidId(scheduleId) && isAdmin();
+    }
+
+    // Personal Study With Me (Pomodoro) Sessions (Synced ONLY on completion/stop)
+    match /studySessions/{recordId} {
+      allow get: if isValidId(recordId) && (
+        isAdmin() || (isSignedIn() && resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(recordId)
+        && isValidStudySession(incoming(), recordId)
+        && incoming().userId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(recordId)
+        && isValidStudySession(incoming(), recordId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && (isAdmin() || isOwner(existing().userId));
+      allow delete: if isValidId(recordId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
     }
   }
 }

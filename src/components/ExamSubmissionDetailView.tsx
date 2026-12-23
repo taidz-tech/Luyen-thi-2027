@@ -12,6 +12,7 @@ import {
   BookOpen,
   ThumbsUp,
   Target,
+  Clock,
 } from 'lucide-react';
 import type {
   EssayUserAnswer,
@@ -154,6 +155,12 @@ export const ExamSubmissionDetailView: React.FC<ExamSubmissionDetailViewProps> =
               Tự luận: {essayCount}
             </span>
           )}
+          {typeof liveAttempt.tabSwitchCount === 'number' && liveAttempt.tabSwitchCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/30">
+              <AlertCircle className="w-3.5 h-3.5" />
+              Rời tab: {liveAttempt.tabSwitchCount} lần
+            </span>
+          )}
         </div>
         {imagesTruncated && (
           <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
@@ -206,6 +213,12 @@ export const ExamSubmissionDetailView: React.FC<ExamSubmissionDetailViewProps> =
                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                     {typeLabel}
                   </span>
+                  {(b.timeSpentSeconds ?? liveAttempt.questionTimings?.[b.questionId]) !== undefined && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                      <Clock className="w-3 h-3 text-sky-500" />
+                      {b.timeSpentSeconds ?? liveAttempt.questionTimings?.[b.questionId]}s
+                    </span>
+                  )}
                   {isEssay && essayAns?.rubricBadge && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40">
                       <Sparkles className="w-3 h-3" />

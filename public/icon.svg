@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <rect x="26" y="26" width="460" height="460" rx="88" fill="none" stroke="url(#gold)" stroke-opacity="0.35" stroke-width="6"/>
+  <path d="M256 122 L426 206 L256 290 L86 206 Z" fill="url(#gold)"/>
+  <path d="M150 248 V324 C150 356 198 382 256 382 C314 382 362 356 362 324 V248 L256 300 Z" fill="url(#gold)" opacity="0.92"/>
+  <rect x="404" y="218" width="16" height="118" rx="8" fill="#fde68a"/>
+  <circle cx="412" cy="348" r="18" fill="#f59e0b"/>
+  <text x="256" y="438" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="44" fill="#fde68a" letter-spacing="4">2027</text>
+</svg>

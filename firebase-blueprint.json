@@ -129,6 +129,7 @@
         "isPublicLeaderboard": { "type": "boolean" },
         "hasEssay": { "type": "boolean" },
         "essayCount": { "type": "number" },
+        "tabSwitchCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "examId", "examTitle", "examType", "category", "subject", "userId", "userName", "score", "maxScore", "timeSpentSeconds", "submittedAt", "isPublicLeaderboard", "createdAt"]
@@ -143,6 +144,7 @@
         "answers": { "type": "object" },
         "breakdown": { "type": "array" },
         "imagesTruncated": { "type": "boolean" },
+        "questionTimings": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["attemptId", "userId", "answers", "breakdown", "updatedAt"]
@@ -184,6 +186,24 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "shortName", "targetDateTime", "visibility", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "StudySessionRecord": {
+      "title": "StudySessionRecord",
+      "description": "Completed or stopped Study With Me Pomodoro focus session synced ONLY on completion/stop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "durationMinutes": { "type": "number" },
+        "mode": { "type": "string", "enum": ["25_5", "50_10"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "completed": { "type": "boolean" },
+        "startedAt": { "type": "number" },
+        "endedAt": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "date", "durationMinutes", "mode", "subject", "completed", "startedAt", "endedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -226,6 +246,10 @@
     "/schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/ExamScheduleRecord" },
       "description": "Official exam countdown schedules managed by administrators."
+    },
+    "/studySessions/{recordId}": {
+      "schema": { "$ref": "#/entities/StudySessionRecord" },
+      "description": "Personal Study With Me Pomodoro focus sessions synced only on completion or stop."
     }
   }
 }

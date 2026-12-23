@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { User, ExamNotification } from '../types';
 import { AudioPlayer } from './AudioPlayer';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   GraduationCap,
   ShieldCheck,
@@ -19,6 +20,7 @@ import {
   History,
   Sun,
   Moon,
+  Timer,
 } from 'lucide-react';
 import type { ThemeMode } from '../utils/theme';
 
@@ -33,6 +35,7 @@ interface HeaderProps {
   onOpenErrorNotebook?: () => void;
   onOpenVisionTutor?: () => void;
   onOpenAttendance?: () => void;
+  onOpenStudyWithMe?: () => void;
   theme?: ThemeMode;
   onToggleTheme?: () => void;
 }
@@ -48,6 +51,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenErrorNotebook,
   onOpenVisionTutor,
   onOpenAttendance,
+  onOpenStudyWithMe,
   theme = 'dark',
   onToggleTheme,
 }) => {
@@ -160,6 +164,21 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:inline">Điểm Danh</span>
             </button>
           )}
+
+          {onOpenStudyWithMe && (
+            <button
+              type="button"
+              onClick={onOpenStudyWithMe}
+              className="px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 transition-all cursor-pointer"
+              title="Study With Me — Đồng hồ Pomodoro tự học"
+              aria-label="Study With Me"
+            >
+              <Timer className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden xl:inline">Study With Me</span>
+            </button>
+          )}
+
+          <PWAInstallButton />
 
           {/* Admin Dashboard button - ONLY for verified Admin */}
           {isAdmin && (

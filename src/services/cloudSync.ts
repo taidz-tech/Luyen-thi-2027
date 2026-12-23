@@ -32,7 +32,7 @@ import {
   isBootstrappedAdminEmail,
   ACTIVE_FIREBASE_CONFIG,
 } from './firebase';
-import { DailyAttendanceRecord, Exam, ExamAttempt, ExamScheduleItem, StudyDocument, User } from '../types';
+import { DailyAttendanceRecord, Exam, ExamAttempt, ExamScheduleItem, StudyDocument, StudySessionRecord, User } from '../types';
 import {
   sanitizeFirestoreId,
   sliceBase64IntoChunks,
@@ -895,6 +895,9 @@ export const CloudSyncService = {
         isPublicLeaderboard: true,
         hasEssay,
         essayCount,
+        ...(typeof attempt.tabSwitchCount === 'number' && attempt.tabSwitchCount > 0
+          ? { tabSwitchCount: Math.min(999, Math.max(0, Math.round(attempt.tabSwitchCount))) }
+          : {}),
         createdAt: serverTimestamp(),
       });
     } catch (error) {
@@ -968,6 +971,9 @@ export const CloudSyncService = {
         answers: cleanAnswers,
         breakdown: cleanBreakdown,
         imagesTruncated,
+        ...(attempt.questionTimings && Object.keys(attempt.questionTimings).length > 0
+          ? { questionTimings: attempt.questionTimings }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     } catch (detailErr: any) {
@@ -1104,6 +1110,62 @@ export const CloudSyncService = {
       return true;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'schedules');
+    }
+  },
+
+  // ==================== STUDY WITH ME (POMODORO) SESSIONS ====================
+
+  async saveStudySessionToCloud(record: StudySessionRecord): Promise<boolean> {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return false;
+    const safeDate = String(record.date || '').match(/^\d{4}-\d{2}-\d{2}$/) ? record.date : '';
+    if (!safeDate) return false;
+    const recordId = sanitizeFirestoreId(record.id || `study_${fbUser.uid}_${Date.now()}`, 'study');
+    try {
+      await setDoc(doc(db, 'studySessions', recordId), {
+        id: recordId,
+        userId: fbUser.uid,
+        date: safeDate,
+        durationMinutes: Math.max(1, Math.min(480, Math.round(Number(record.focusMinutes) || 1))),
+        mode: record.preset === '50_10' ? '50_10' : '25_5',
+        subject: String(record.subject || 'Toán').slice(0, 120),
+        completed: Boolean(record.completed),
+        startedAt: Number(record.startedAt) || Date.now(),
+        endedAt: Number(record.endedAt) || Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch {
+      // Non-fatal if studySessions rules are not yet published in Firebase Console
+      return false;
+    }
+  },
+
+  async fetchStudySessionsForUser(userId?: string): Promise<StudySessionRecord[]> {
+    const fbUser = auth.currentUser;
+    const targetUid = userId || fbUser?.uid;
+    if (!fbUser || !targetUid) return [];
+    try {
+      const q = query(collection(db, 'studySessions'), where('userId', '==', targetUid), limit(120));
+      const snap = await getDocs(q);
+      const list: StudySessionRecord[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        list.push({
+          id: d.id || docSnap.id,
+          userId: d.userId || targetUid,
+          date: d.date || '',
+          focusMinutes: Number(d.durationMinutes) || 0,
+          preset: d.mode === '50_10' ? '50_10' : '25_5',
+          subject: d.subject || 'Toán',
+          completed: Boolean(d.completed),
+          startedAt: Number(d.startedAt) || 0,
+          endedAt: Number(d.endedAt) || 0,
+        });
+      });
+      return list.sort((a, b) => b.endedAt - a.endedAt);
+    } catch {
+      return [];
     }
   },
 };
